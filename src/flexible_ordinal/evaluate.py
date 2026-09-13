@@ -1,0 +1,126 @@
+"""Metrics from a held-out dataset; no fitting, tuning, or probability clipping."""
+
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+
+from .data import class_order, labels
+from .heads import assert_normalized
+from .losses import rps as rps_loss
+
+
+def evaluate(predictor, X, y):
+    """NLL, normalized RPS, mode accuracy, and median absolute rank error.
+
+    NLL is computed directly from stable log probabilities. Rank MAE uses positions
+    in the explicit class order, not numerical distances between class labels.
+    """
+    log_p = predictor.predict_log_proba(X)
+    ranks = labels(y, predictor.classes, len(log_p)).numpy()
+    p = np.exp(log_p)
+    cdf = np.cumsum(p, axis=1)[:, :-1]
+    median = (cdf < 0.5).sum(axis=1)
+    # Share one RPS definition with training rather than restating it here.
+    rps = rps_loss(torch.from_numpy(log_p), torch.from_numpy(ranks))
+    return {
+        "nll": float(-log_p[np.arange(len(ranks)), ranks].mean()),
+        "rps": float(rps),
+        "accuracy": float((p.argmax(axis=1) == ranks).mean()),
+        "rank_mae": float(np.abs(median - ranks).mean()),
+    }
+
+
+@dataclass
+class StoredPredictions:
+    """Saved log probabilities presented as a Predictor for scoring.
+
+    `evaluate` only needs `predict_log_proba` and `classes`, so an array read back
+    from disk can be scored by exactly the same code that scored the live fit.
+    Columns must already be in the order given by `classes`; a permuted run must
+    map back to the original order before storing.
+    """
+
+    log_proba: np.ndarray
+    classes: tuple
+
+    def __post_init__(self):
+        self.log_proba = np.asarray(self.log_proba, dtype=np.float64)
+        if self.log_proba.ndim != 2:
+            raise ValueError("log_proba must be a (rows, K) matrix.")
+        self.classes = class_order(self.classes)
+        if self.log_proba.shape[1] != len(self.classes):
+            raise ValueError("log_proba columns must match the number of classes.")
+        assert_normalized(torch.from_numpy(self.log_proba))
+
+    def predict_log_proba(self, X=None):
+        return self.log_proba
+
+
+def score_predictions(log_proba, y, classes):
+    """Score saved log probabilities without refitting anything."""
+    return evaluate(StoredPredictions(log_proba, classes), None, y)
+
+
+def _bin_events(probability, outcome, n_bins):
+    """Equal-width reliability bins for one binary event.
+
+    Returns (rows, weighted_gap). Empty bins are omitted from the table and
+    contribute nothing to the gap, so the statistic is bin-dependent by design.
+    """
+    index = np.clip((probability * n_bins).astype(int), 0, n_bins - 1)
+    rows, total = [], 0.0
+    for b in range(n_bins):
+        mask = index == b
+        count = int(mask.sum())
+        if count == 0:
+            continue
+        predicted = float(probability[mask].mean())
+        observed = float(outcome[mask].mean())
+        total += count * abs(predicted - observed)
+        rows.append({
+            "bin": b, "bin_left": b / n_bins, "bin_right": (b + 1) / n_bins,
+            "count": count, "mean_predicted": predicted, "observed_frequency": observed,
+        })
+    return rows, total / len(probability)
+
+
+def calibration(log_proba, y, classes, n_bins=10):
+    """Per-boundary and class-wise reliability tables with bin counts.
+
+    Cumulative bins score each event Y <= k; class-wise bins score each event
+    Y == class. Both are reported because good cumulative calibration does not
+    imply accurate rare-class mass.
+
+    The scalar summaries are bin-dependent and have a small-sample floor: a
+    perfectly calibrated predictor still scores roughly 0.085 at n=98 with K=9,
+    0.057 at n=200 with K=5, and 0.008 at n=20000. Compare them only at equal n,
+    and prefer the returned bin tables to the scalars.
+    """
+    stored = StoredPredictions(log_proba, classes)
+    ranks = labels(y, stored.classes, len(stored.log_proba)).numpy()
+    p = np.exp(stored.log_proba)
+    cdf = np.cumsum(p, axis=1)[:, :-1]
+
+    cumulative_rows, cumulative_gaps = [], []
+    for k in range(cdf.shape[1]):
+        rows, gap = _bin_events(cdf[:, k], (ranks <= k).astype(float), n_bins)
+        cumulative_gaps.append(gap)
+        for row in rows:
+            cumulative_rows.append({"kind": "cumulative", "boundary": k,
+                                    "label": stored.classes[k], **row})
+
+    classwise_rows, classwise_gaps = [], []
+    for j in range(p.shape[1]):
+        rows, gap = _bin_events(p[:, j], (ranks == j).astype(float), n_bins)
+        classwise_gaps.append(gap)
+        for row in rows:
+            classwise_rows.append({"kind": "classwise", "boundary": j,
+                                   "label": stored.classes[j], **row})
+
+    return {
+        "cumulative_ece": float(np.mean(cumulative_gaps)),
+        "classwise_ece": float(np.mean(classwise_gaps)),
+        "n_bins": n_bins,
+        "rows": cumulative_rows + classwise_rows,
+    }

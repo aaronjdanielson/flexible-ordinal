@@ -1,0 +1,4 @@
+include LICENSE
+recursive-include examples *.py
+recursive-include tests *.pt *.npz
+recursive-include benchmarks *.py

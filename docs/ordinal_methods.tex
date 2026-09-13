@@ -1,0 +1,760 @@
+\documentclass[11pt]{article}
+\usepackage[margin=0.95in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={Ordinal Regression: Neural Heads, Boosted Baselines, and Controlled Comparisons}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+\setlist[itemize]{leftmargin=*,itemsep=0.15em,topsep=0.2em}
+\setlist[enumerate]{leftmargin=*,itemsep=0.2em,topsep=0.2em}
+\setlength{\emergencystretch}{1.5em}
+\newcommand{\Prb}{\mathbb P}
+\newcommand{\E}{\mathbb E}
+\newcommand{\R}{\mathbb R}
+\newcommand{\ind}{\mathbf 1}
+\newcommand{\sig}{\sigma}
+\newcommand{\spplus}{\operatorname{softplus}}
+\newcommand{\logit}{\operatorname{logit}}
+\newcommand{\KL}{D_{\mathrm{KL}}}
+\newcommand{\NLL}{\mathcal L_{\mathrm{NLL}}}
+\newcommand{\CBCE}{\mathcal L_{\mathrm{CBCE}}}
+\newcommand{\RPS}{\mathcal L_{\mathrm{RPS}}}
+\DeclareMathOperator*{\argmin}{arg\,min}
+\DeclareMathOperator*{\argmax}{arg\,max}
+\title{Ordinal Regression\\[0.3em]\large Neural Heads, Boosted Baselines, and Controlled Comparisons}
+\author{}
+\date{September 8, 2026}
+
+\begin{document}
+\maketitle
+\vspace{-1.4em}
+\begin{abstract}
+We formulate several deep ordinal models in a common notation and separate
+restrictions on the conditional distribution from choices of training loss.
+The reference model is a nonlinear proportional-odds model with global
+cutpoints and exact categorical likelihood. Comparators include CORAL-style
+cumulative losses, separate threshold networks, CORN, flexible transformation
+models, location-scale models, unimodal outputs, and softmax models with ordinal
+scores, together with multiclass and cumulative-binary gradient-boosted baselines.
+We give numerical identities, identification constraints, and the exact mapping
+to the supplied Python implementation. Four neural heads and three common losses
+are implemented; remaining extensions are marked as proposals. We document
+prototype GBM behavior separately. This document makes no comparative empirical
+performance claims; findings from the resulting experiments are reported in the
+companion \emph{Empirical Findings on Tabular Benchmarks}
+(\texttt{docs/ordinal\_results.tex}).
+\end{abstract}
+
+\section{Notation and the statistical target}
+
+For independent observations $(x_i,Y_i)$, let $x_i\in\R^d$ and
+$Y_i\in\{1,\ldots,K\}$, with the labels listed in their meaningful order.
+Define
+\begin{align}
+ p_{ik} &= \Prb(Y_i=k\mid x_i), &&k=1,\ldots,K,\label{eq:pk}\\
+ C_{ik} &= \Prb(Y_i\le k\mid x_i), &
+ q_{ik} &= \Prb(Y_i>k\mid x_i)=1-C_{ik}.\label{eq:cq}
+\end{align}
+Use $C_{i0}=0$, $C_{iK}=1$, $q_{i0}=1$, and $q_{iK}=0$. Then
+\begin{equation}
+ p_{ik}=C_{ik}-C_{i,k-1}=q_{i,k-1}-q_{ik}.
+ \label{eq:difference}
+\end{equation}
+A valid distribution requires $p_{ik}\ge0$ and $\sum_kp_{ik}=1$.
+Equivalently, its CDF is nondecreasing. This validity condition alone is not a
+restriction beyond categorical probability modeling: every softmax vector
+already has a nondecreasing cumulative sum.
+
+The inferential target is the full conditional distribution, not only a class
+label. A shared feature network may be denoted by $v_\theta(x)$; a probability
+head maps these features to $p(x)$. The symbol $f_\theta(x)$ always denotes the
+scalar score in a model that actually has one. Mathematical labels begin at 1;
+the package stores their zero-based positions internally.
+
+\paragraph{Implementation snapshot.}
+The supplied \texttt{heads.py} registers \texttt{proportional\_odds},
+\texttt{softmax}, \texttt{continuation}, and \texttt{cumulative}.
+Every neural head supports \texttt{nll}, \texttt{cumulative\_bce}, and
+\texttt{rps} through the same trainer. The supplied \texttt{gbm.py} contains
+multiclass and Frank--Hall cumulative-binary histogram boosting prototypes;
+these use separate fitting code. Ordered probit, location--scale, and binomial
+heads remain proposed. Implementation availability does not imply that every
+head/loss combination has been run in the benchmark reports.
+
+\section{Reference model: a nonlinear proportional-odds likelihood}
+
+\subsection{Latent variable and category probabilities}
+Let
+\begin{equation}
+ Y_i^*=f_\theta(x_i)+\varepsilon_i,
+ \qquad \varepsilon_i\mid x_i\sim\operatorname{Logistic}(0,1),
+ \label{eq:latent}
+\end{equation}
+with global ordered cutpoints
+\begin{equation}
+ -\infty=\alpha_0<\alpha_1<\cdots<\alpha_{K-1}<\alpha_K=+\infty.
+\end{equation}
+We observe $Y_i=k$ exactly when $\alpha_{k-1}<Y_i^*\le\alpha_k$.
+Writing $\sig(z)=(1+e^{-z})^{-1}$,
+\begin{align}
+ C_{ik}&=\sig(\alpha_k-f_\theta(x_i)),\label{eq:po-cdf}\\
+ p_{ik}&=\sig(\alpha_k-f_\theta(x_i))
+          -\sig(\alpha_{k-1}-f_\theta(x_i)).\label{eq:po-pmf}
+\end{align}
+The linear choice is $f_\theta(x)=x^\top\beta$. A neural score changes the
+regression function, while retaining the noise and threshold construction.
+Ordered probit replaces $\sig$ with the standard normal CDF $\Phi$; it is a
+different link and is not implemented in the current package.
+
+Conditional independence gives
+\begin{equation}
+ L(\theta,\alpha)=\prod_{i=1}^n p_{i,Y_i},
+ \qquad
+ \NLL=-\frac1n\sum_{i=1}^n\log p_{i,Y_i}.
+ \label{eq:nll}
+\end{equation}
+This is the ordinary categorical likelihood expressed through adjacent CDF
+values. It does not treat threshold indicators as independent observations.
+
+\subsection{Identification and ordering}
+Adding a constant to both $f_\theta$ and every finite cutpoint changes no
+probability. We resolve this location invariance by fixing $\alpha_1=0$ and
+retaining the score intercept. A positive-gap parameterization is
+\begin{equation}
+ \alpha_1=0,\qquad
+ \alpha_k=\alpha_{k-1}+\spplus(\rho_k),
+ \quad k=2,\ldots,K-1.
+ \label{eq:global-gaps}
+\end{equation}
+The standard logistic noise fixes the latent scale. A freely estimated global
+noise scale would create an additional affine invariance. These constraints
+identify latent location and scale, not the internal weight symmetries of a
+neural network. For $K=2$ there are no free gaps and the model reduces to binary
+logistic regression.
+
+\subsection{The imposed structure}
+From \eqref{eq:po-cdf},
+\begin{equation}
+ \logit C_{ik}=\alpha_k-f_\theta(x_i),\qquad
+ \logit C_{ik}-\logit C_{i\ell}=\alpha_k-\alpha_\ell.
+ \label{eq:po-restriction}
+\end{equation}
+All logit-CDF gaps are constant across feature values. Increasing the shared
+score moves every cumulative probability downward, so the resulting
+conditional distributions are stochastically ordered by that score.
+Individual features need not have monotone effects. This is an established
+neural cumulative-link construction, encompassed by ordinal transformation
+models \cite{kook2021}; it is not a new model class.
+
+\subsection{Stable numerical likelihood}
+For neighboring logits $a<b$ and $b-a=\spplus(\rho)$,
+\begin{equation}
+ \log[\sig(b)-\sig(a)]
+ =\log\sig(b)+\log\sig(-a)+\log\sig(\rho).
+ \label{eq:stable}
+\end{equation}
+Indeed, the difference equals
+$\sig(b)\sig(-a)[1-e^{-(b-a)}]$, and
+$1-e^{-\spplus(\rho)}=\sig(\rho)$.
+The extreme categories use one log-sigmoid each. This identity avoids subtracting
+nearly equal sigmoid outputs and preserves useful log probabilities even when
+their exponentials underflow. The current package implements this formula.
+Its algebra is exact; floating-point representations of thresholds and gaps
+can still become inconsistent at extreme scales. Normalization checks detect
+this case rather than silently changing the resulting distribution.
+
+\section{Training losses as a separate choice}
+
+Define $z_{ik}=\ind\{Y_i>k\}$. Besides the NLL in \eqref{eq:nll}, consider
+\begin{align}
+ \CBCE
+ &=-\frac{1}{n(K-1)}\sum_{i=1}^n\sum_{k=1}^{K-1}
+ \left[z_{ik}\log q_{ik}+(1-z_{ik})\log C_{ik}\right],
+ \label{eq:cbce}\\
+ \RPS
+ &=\frac{1}{n(K-1)}\sum_{i=1}^n\sum_{k=1}^{K-1}
+ \left[C_{ik}-\ind\{Y_i\le k\}\right]^2.
+ \label{eq:rps}
+\end{align}
+These scores can be applied to any valid category distribution. Cumulative BCE
+scores overlapping events and is a composite objective, not the categorical
+likelihood. RPS is cumulative squared error. We average over boundaries to fix
+the implementation convention; a constant rescaling changes neither an
+unpenalized optimum nor properness, but matters with a fixed penalty or step size.
+
+All three scores are strictly proper on the unrestricted categorical simplex.
+For NLL, excess conditional risk is $\KL(p^*\Vert p)$. For cumulative BCE it is
+the average of binary KL divergences at the thresholds. For RPS, it is the
+average of $(C_k-C_k^*)^2$, because
+\begin{equation}
+ \E[(C_k-\ind\{Y\le k\})^2\mid x]
+ =(C_k-C_k^*)^2+C_k^*(1-C_k^*).
+\end{equation}
+This connects the ordinal scores to general proper-scoring-rule theory
+\cite{gneiting2007}. A correct population optimum does not guarantee calibrated
+finite-sample predictions under a restricted or poorly fitted model.
+Ordinal surrogate consistency also depends on the target decision loss and the
+allowed function class \cite{pedregosa2017}.
+
+\section{Other deep ordinal constructions}
+
+\subsection{CORAL: shared score, cumulative binary loss}
+CORAL uses a shared final score and threshold-specific biases
+\cite{cao2020}:
+\begin{equation}
+ q_{ik}=\sig(f_\theta(x_i)+b_k).
+\end{equation}
+When $b_1\ge\cdots\ge b_{K-1}$, setting $b_k=-\alpha_k$ recovers
+\eqref{eq:po-cdf}. Its usual objective is the sum of binary cross-entropies in
+\eqref{eq:cbce}, possibly with fixed positive task weights. Thus its principal
+difference from our reference is the objective, not a more flexible distribution.
+
+The original theorem establishes ordering of optimal biases under its stated
+loss assumptions; shared weights alone are not a hard ordering constraint at
+arbitrary parameter values. For a controlled loss comparison we retain
+\eqref{eq:global-gaps} and call the resulting method a \emph{constrained
+CORAL-style variant}. This is not an exact reproduction of the paper's bias
+parameterization. No separate architecture is needed in the package.
+
+\subsection{Separate cumulative outputs: flexibility with possible crossings}
+Multiple-output ordinal networks, including the construction of Niu et al.
+\cite{niu2016}, allow
+\begin{equation}
+ q_{ik}=\sig(f_{\theta,k}(x_i))
+\end{equation}
+and train against $z_{ik}$ using cumulative binary losses. The functions may
+share a hidden feature network while keeping distinct final-layer weights.
+Unlike a shared final score, this permits different boundary effects.
+
+It also permits $q_{ik}>q_{i,k-1}$, yielding a negative class probability through
+\eqref{eq:difference}. Such outputs are not automatically a probability model
+for $Y_i$. Projection onto monotone cumulative sequences is a separate method
+whose predictions and calibration must be evaluated after projection. It should
+not be hidden inside the core probability interface.
+
+\subsection{CORN: conditional continuation and exact factorization}
+Define continuation probabilities
+\begin{equation}
+ r_{ik}=\Prb(Y_i>k\mid Y_i\ge k,x_i)
+       =\sig(f_{\theta,k}(x_i)).
+ \label{eq:continuation}
+\end{equation}
+The CORN construction estimates these probabilities on conditional training
+subsets \cite{shi2023}. In our notation,
+\begin{align}
+ q_{ik}&=\prod_{j=1}^k r_{ij},\\
+ p_{ik}&=(1-r_{ik})\prod_{j<k}r_{ij},\quad k<K,\qquad
+ p_{iK}=\prod_{j=1}^{K-1}r_{ij}.
+ \label{eq:corn-pmf}
+\end{align}
+Every $r_{ik}\in(0,1)$ produces valid category probabilities without ordering
+the individual continuation logits. The corresponding identity is
+\begin{equation}
+ \NLL=-\frac1n\sum_i\sum_{k=1}^{K-1}\ind\{Y_i\ge k\}
+ \left[z_{ik}\log r_{ik}+(1-z_{ik})\log(1-r_{ik})\right].
+ \label{eq:corn-loss}
+\end{equation}
+For an observed category, the path continues through every earlier boundary and
+then stops, unless it reaches category $K$. Hence \eqref{eq:corn-loss} is exactly
+categorical NLL, not a composite likelihood. The paper's normalization divides
+by the total number of eligible binary tasks instead; our implementation
+uses the mean over original rows, including for mini-batches. Explicitly, let
+\begin{equation}
+ A_{\mathcal B}=\sum_{i\in\mathcal B}\sum_{k=1}^{K-1}\ind\{Y_i\ge k\}
+ =\sum_{i\in\mathcal B}\min(Y_i,K-1).
+\end{equation}
+For a batch $\mathcal B$, the paper's loss equals
+$|\mathcal B|\NLL(\mathcal B)/A_{\mathcal B}$.
+This is a fixed rescaling on a fixed full dataset, but the factor varies across
+mini-batches and changes the balance with regularization. We call the implemented
+combination a \emph{CORN-style factorization with row-mean NLL}, not an exact
+reproduction of the paper's training procedure.
+
+The conditional subsets are implicit in categorical NLL. For one observation,
+writing $\ell_i=-\log p_{i,Y_i}$ and $u_{ik}=f_{\theta,k}(x_i)$,
+\begin{equation}
+ \frac{\partial\ell_i}{\partial u_{ik}}
+ =\ind\{Y_i\ge k\}\bigl(r_{ik}-\ind\{Y_i>k\}\bigr).
+ \label{eq:corn-gradient}
+\end{equation}
+Unvisited boundaries have zero derivative. Therefore the shared trainer does
+not need separate data loaders or an additional mask around its NLL. Cumulative
+BCE or RPS may also train this head, but they define different objectives.
+
+The code stores boundary $k$ in column $k-1$. It forms
+$\log r_{ik}=\log\sig(u_{ik})$ and
+$\log(1-r_{ik})=\log\sig(-u_{ik})$, then sums log continuation probabilities
+along each path. Accumulation and returned log probabilities use float64.
+For $K=2$, $p_{i1}=\sig(-u_{i1})$ and $p_{i2}=\sig(u_{i1})$.
+The original paper's threshold-count rank rule is a predictive median; the
+package's default \texttt{predict()} uses the mode, with
+\texttt{rule="median"} available explicitly.
+
+With unrestricted logits, any strictly positive probability vector is
+representable by $r_k=q_k/q_{k-1}$. Smaller conditional subsets and the chosen
+direction affect estimation. This is a probability factorization, not evidence
+that the physical outcome arises through sequential decisions.
+
+\subsection{Flexible transformation models: input-dependent gaps}
+Ordinal neural transformation models \cite{kook2021} write a conditional CDF as
+a fixed link applied to an ordered transformation. For the logistic link,
+\begin{equation}
+ C_{ik}=\sig(h_\theta(k,x_i)),\qquad
+ h_\theta(1,x)<\cdots<h_\theta(K-1,x).
+ \label{eq:transformation}
+\end{equation}
+The implemented \texttt{cumulative} head uses
+\begin{align}
+ h_\theta(1,x)&=a_\theta(x),\\
+ h_\theta(k,x)&=h_\theta(k-1,x)+\spplus(g_{\theta,k}(x)),
+ \quad k=2,\ldots,K-1.
+ \label{eq:local-gaps}
+\end{align}
+Our reference is recovered when
+$h_\theta(k,x)=\alpha_k-f_\theta(x)$, so all adjacent gaps are constant.
+Feature-dependent gaps remove proportional odds while retaining a valid CDF
+and the exact likelihood. The first transformation value is free: anchoring it
+at zero without a separate shift would incorrectly force $C_{i1}=1/2$.
+
+Do not decompose $h_\theta$ into both arbitrary feature-dependent cutpoints and
+an arbitrary shift of those same features; only their difference is identified.
+We predict the transformation directly. With unrestricted functions, this head
+can represent any strictly positive category distribution by setting
+$h(k,x)=\logit C_k(x)$. Noncrossing validity alone therefore does not supply a
+dimension reduction relative to unrestricted multiclass prediction.
+
+\paragraph{Relationship to ONTRAM.}
+This is an ONTRAM-style \emph{complex-intercept} model: the entire ordered
+transformation depends on $x$. Equation (13) of Kook et al.\ uses exponential
+positive increments; we use softplus increments. Both span positive gaps when
+their raw functions are unrestricted, but they differ in finite-network
+parameterization, regularization, and optimization. The supplied head does not
+implement the paper's full collection of interpretable additive components.
+The simpler PO reference is itself within the broader ONTRAM family.
+
+For a shared feature width $H$, \texttt{transform} has $K-1$ outputs: one
+first logit and $K-2$ raw gaps, totaling $(H+1)(K-1)$ head parameters. The
+continuation head has the same count; softmax has $(H+1)K$. A PO head has
+$(H+1)+(K-2)$. These are head counts only, not measures of effective complexity.
+With $K=2$, the cumulative head gives
+$p_{i1}=\sig(a_\theta(x_i))$ and $p_{i2}=\sig(-a_\theta(x_i))$;
+its logit has the opposite orientation to the continuation logit.
+
+\paragraph{Numerical recurrence and its limits.}
+The reviewed implementation computes \eqref{eq:local-gaps} sequentially in
+float64 and returns float64 log probabilities. Algebraically equivalent
+\texttt{first + cumsum(gaps)} can lose a small gap before the first threshold
+is added. For example, take
+\begin{equation}
+ a=-10^{20},\qquad (g_2,g_3)=(10^{20},0).
+ \label{eq:cancellation}
+\end{equation}
+The previous cumulative-sum expression produces represented thresholds
+$(-10^{20},0,0)$ while the likelihood identity still uses the positive final
+gap $\log 2$. Its approximate class masses are $(0,1/2,1/8,1/2)$ and sum
+to $1.125$; the existing normalization guard correctly raises an error.
+The direct recurrence retains thresholds $(-10^{20},0,\log 2)$ and produces
+approximately $(0,1/2,1/6,1/3)$. The first probability underflows to zero on
+exponentiation, while its log probability remains finite.
+This corrects the claim that the flexible cumulative head is immune to
+floating-point cancellation. PO nesting holds mathematically; bitwise equality
+across different accumulation orders is not required. Finite-precision checks
+remain necessary for inputs outside the representable range.
+
+\subsection{Location-scale models: an intermediate extension}
+A parsimonious extension of our latent construction is
+\begin{equation}
+ Y_i^*=f_\theta(x_i)+s_\eta(x_i)\varepsilon_i,
+ \qquad s_\eta(x)>0,
+\end{equation}
+which yields
+\begin{equation}
+ C_{ik}=\sig\!\left(\frac{\alpha_k-f_\theta(x_i)}{s_\eta(x_i)}\right),
+ \qquad
+ \logit C_{ik}-\logit C_{i\ell}
+ =\frac{\alpha_k-\alpha_\ell}{s_\eta(x_i)}.
+ \label{eq:scale}
+\end{equation}
+The location and dispersion can both depend on features, but all logit-CDF gaps
+change by the same multiplicative factor at a given $x$. This sits between
+constant-gap PO and fully varying-gap models. It can express greater mass in
+both tails through increased dispersion.
+
+For $K\ge3$, one possible identification convention is $\alpha_1=0$ and
+$\alpha_2=1$, with positive learned gaps thereafter. A positive affine
+transformation maps any two distinct finite cutpoints to these anchors. For
+$K=2$, one boundary identifies only a location-to-scale ratio; freely varying
+location and scale are not separately identified. The planned extension excludes
+that case. For $K=3$, unrestricted location and scale functions already span all
+strictly positive category distributions: there is only one logit-CDF gap.
+The intermediate restriction becomes substantive for $K\ge4$.
+This subsection specifies a proposed extension rather than claiming to reproduce
+a particular published neural architecture.
+
+\subsection{Unimodal outputs: restrictions on the probability shape}
+Beckham and Pal \cite{beckham2017} use binomial and Poisson probability shapes
+for deep ordinal prediction. A basic binomial head in our labels is
+\begin{equation}
+ Y_i-1\mid x_i\sim\operatorname{Binomial}(K-1,\pi_i),
+ \qquad \pi_i=\sig(f_\theta(x_i)),
+\end{equation}
+so
+\begin{equation}
+ p_{ik}=\binom{K-1}{k-1}\pi_i^{k-1}(1-\pi_i)^{K-k}.
+ \label{eq:binomial}
+\end{equation}
+It can be trained with NLL. No cutpoints are learned. Optional positive
+temperature $\tau$ gives
+$\widetilde p_{ik}=p_{ik}^{1/\tau}/\sum_jp_{ij}^{1/\tau}$,
+preserving unimodality while changing concentration; it is then a tempered
+shape rather than the original binomial distribution.
+
+This is a different assumption from PO. For example, take $K=3$,
+$\alpha_1=0$, $\alpha_2=\delta>0$, and $f_\theta(x)=\delta/2$.
+Our model gives
+\begin{equation}
+ p_1=p_3=\sig(-\delta/2),\qquad
+ p_2=\sig(\delta/2)-\sig(-\delta/2).
+\end{equation}
+For small $\delta$, the middle category has much less mass than either tail,
+despite the unimodal logistic latent density. Unimodality of category
+probabilities is an additional modeling decision, not a consequence of ordering.
+
+\subsection{Softmax with an ordinal loss}
+An unrestricted neural categorical head is
+\begin{equation}
+ p_{ik}=\frac{\exp(f_{\theta,k}(x_i))}
+                  {\sum_{j=1}^K\exp(f_{\theta,j}(x_i))}.
+ \label{eq:softmax}
+\end{equation}
+It can use NLL, cumulative BCE, or RPS. RPS uses category order in the score
+while leaving the probability family unchanged. The squared cumulative loss
+appears in the deep-learning literature under the name squared EMD
+\cite{hou2017}. We call \eqref{eq:rps} RPS to specify the exact formula: it
+should not be conflated with arbitrary Wasserstein losses.
+
+For comparison, with unit-spaced ranks and a point-mass observation, the usual
+one-dimensional $W_1(p,\delta_y)$ equals $\sum_kp_k|k-y|$. Its expected value
+is linear in the forecast probabilities and can be minimized by concentrating
+on a median. It is therefore not a strictly proper score for the entire
+distribution. Squared CDF error in \eqref{eq:rps} has a different target.
+
+\section{Gradient-boosted tabular comparators}
+
+\subsection{Multiclass histogram boosting}
+The supplied \texttt{fit\_multiclass\_gbm} uses scikit-learn's
+\texttt{HistGradientBoostingClassifier} \cite{sklearnhgb} to fit an unrestricted
+multiclass log-loss model. With boosted scores $F_k(x)$, its class probabilities
+use the softmax expression \eqref{eq:softmax}. The probability link is shared
+with the neural softmax control, but the feature representation, optimization,
+and regularization come from boosted trees.
+
+The declared class order is restored after prediction because the estimator
+maintains its own class ordering. A change only to this declared order leaves
+the supplied multiclass fit unchanged; this is narrower than proving identical
+fits under every relabeling, random seed, and training implementation.
+
+\subsection{Frank--Hall cumulative-binary boosting}
+Frank and Hall \cite{frank2001} reduce an ordinal problem to $K-1$ binary
+problems. The supplied \texttt{fit\_ordinal\_gbm} fits boosted scores $F_k(x)$
+for the \emph{unconditional} survival events
+\begin{equation}
+ q_k(x)=\sig(F_k(x))\approx\Prb(Y>k\mid x),\qquad k=1,\ldots,K-1.
+ \label{eq:gbm-survival}
+\end{equation}
+Each classifier uses every training row and a binary log-loss objective.
+Combining these losses gives \eqref{eq:cbce}, up to its specified normalization.
+This differs from CORN's conditional survival events and path likelihood.
+The raw class differences in \eqref{eq:difference} can be negative.
+
+The supplied prototype explicitly applies the running-minimum repair
+\begin{equation}
+ \widetilde q_k(x)=\min_{1\le j\le k}q_j(x),\qquad
+ \widetilde p_k(x)=\widetilde q_{k-1}(x)-\widetilde q_k(x),
+ \label{eq:gbm-running-min}
+\end{equation}
+with endpoints $\widetilde q_0=1$ and $\widetilde q_K=0$.
+The repaired vector is a valid distribution in exact arithmetic. This
+one-sided monotonic repair is not the least-squares isotonic projection and
+can change after reversing the class order and restoring the output columns.
+For raw $q=(0.4,0.6)$ it gives $\widetilde p=(0.6,0,0.4)$; reversing and
+restoring gives $(0.4,0,0.6)$ instead.
+
+A separately named alternative is equal-weight isotonic projection,
+\begin{equation}
+ \widetilde q(x)=
+ \argmin_{1\ge u_1\ge\cdots\ge u_{K-1}\ge0}
+ \sum_{k=1}^{K-1}(u_k-q_k(x))^2,
+ \label{eq:gbm-isotonic}
+\end{equation}
+which is equivariant to reversal and complementation of the survival vector.
+It gives $(0.5,0,0.5)$ for the example. Equation \eqref{eq:gbm-isotonic} is a
+recommended alternative, \emph{not} the repair currently in the supplied
+\texttt{gbm.py}. Both repairs can tie adjacent survival values, yielding zero
+mass for a middle category. Shape enforcement does not imply calibration.
+
+\subsection{Optional uniform smoothing and infinite log scores}
+The prototype's \texttt{floor} option applies
+\begin{equation}
+ p_k^{(\epsilon)}(x)=(1-\epsilon)\widetilde p_k(x)+\epsilon/K,
+ \qquad 0\le\epsilon\le1.
+ \label{eq:gbm-smoothing}
+\end{equation}
+The mixing weight is $\epsilon$; the per-class lower bound is $\epsilon/K$.
+For positive $\epsilon$, this gives positive probabilities mathematically.
+The supplied function does not yet validate the stated range. It is an explicit
+additional modeling choice, to be specified in advance or selected using
+validation data. It changes NLL and RPS and can change the predictive median.
+
+Without smoothing, an observed zero-probability category gives NLL $+\infty$.
+The distribution is still valid: infinite NLL is distinct from negative mass,
+NaNs, and a failed fit. RPS remains finite. Aggregation must preserve those
+distinctions, and a contrast $\infty-\infty$ is undefined. Reporting only the
+finite-NLL runs would change the comparison population.
+
+\paragraph{Prototype status and selection policy.}
+The GBM code is documented as supplied; it has not been repaired in this head
+review. It retains test predictions instead of fitted estimators, so its
+\texttt{predict\_log\_proba(X)} does not yet predict new rows. Its staged
+selection also assumes zero/one binary labels and skips partial final stages.
+These implementation issues must be addressed before treating it as a reusable
+prediction backend.
+
+The ordinal prototype selects each threshold model using its own validation
+binary loss. This is not selection by the NLL of the final repaired category
+distribution. Comparing it with multiclass boosting therefore changes the
+decomposition, training loss, selection rule, and repair together. Use a
+separate complete-method comparison, or explicitly select the complete ordinal
+distribution by the common validation criterion. Recent scikit-learn versions
+accept caller-supplied validation sets directly, but a best-checkpoint policy
+still needs to be specified \cite{sklearnhgb}.
+
+\section{What changes across methods?}
+
+\begin{table}[htbp]
+\centering
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.23\linewidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Method & Structural choice & Objective in the comparison \\
+\midrule
+PO model & Scalar score; global ordered cutpoints & Categorical NLL \\
+CORAL-style variant & Same PO head, hard-ordered cutpoints & Cumulative BCE \\
+Separate thresholds & Separate cumulative logits; possible crossings & Cumulative BCE \\
+CORN-style head & Conditional continuation factorization & Categorical NLL \\
+Flexible cumulative head & Input-dependent ordered transformation & Categorical NLL \\
+Location-scale (proposed) & Two shared functions; global cutpoints & Categorical NLL \\
+Binomial (proposed) & Unimodal parametric probability shape & Categorical NLL \\
+Softmax head & Unrestricted category logits & NLL, cumulative BCE, or RPS \\
+Multiclass GBM (prototype) & Boosted class scores & Multiclass log loss \\
+Frank--Hall GBM (prototype) & Separate cumulative classifiers; explicit repair & Binary losses; separate threshold selection \\
+\bottomrule
+\end{tabularx}
+\caption{Probability structure and objective are separate choices. Only heads
+that produce valid category probabilities enter the common prediction API.}
+\label{tab:methods}
+\end{table}
+
+With unrestricted functions, a valid cumulative head, a continuation head, and
+softmax all describe the interior of the same categorical simplex. Finite
+networks can nevertheless differ in approximation, regularization, and
+optimization. PO and binomial heads impose stronger restrictions. Ordered
+labels alone do not imply that a strong restriction is appropriate.
+
+\section{Evaluation of useful ordinal structure}
+
+\subsection{Separate head effects from loss effects}
+The principal comparison holds categorical NLL fixed and changes the head:
+PO, softmax, continuation, and flexible cumulative. A second comparison keeps
+the head fixed and changes NLL, cumulative BCE, or RPS. In particular,
+PO/NLL versus PO/cumulative BCE isolates the objective under a common
+parameterization; PO/NLL versus softmax/RPS changes both factors.
+
+Use a common feature-network family, matched data splits, and comparable tuning
+budgets. Report parameter counts and include a smaller multiclass control when
+useful. Matching counts is not the same as matching effective complexity.
+Choose hyperparameters and epochs by validation NLL for the primary experiment.
+An RPS-based selection study should be a separate, uniformly applied protocol.
+
+\subsection{Correct-order and permuted-order controls}
+Let $\pi=(\pi_1,\ldots,\pi_K)$ list original categories in the order presented
+to a model. Replace the target by $\pi^{-1}(Y_i)$ throughout training. If the
+fitted model predicts $\widetilde p_r(x)$ in this new order, restore
+\begin{equation}
+ \widehat p_k^{\,\pi}(x)=\widetilde p_{\pi^{-1}(k)}(x)
+ \label{eq:permutation}
+\end{equation}
+before any scoring. This permutes category positions, not observation-label
+associations. NLL is then directly comparable, and RPS uses the original order.
+For risk $R$, define
+\begin{align}
+ \Delta_{\mathrm{overall}}&=R(\mathrm{softmax})-R(\mathrm{PO,correct}),\\
+ \Delta_{\mathrm{order}}&=\E_\pi[R(\mathrm{PO,permuted})]
+                         -R(\mathrm{PO,correct}).
+\end{align}
+Positive values indicate lower risk for the correctly ordered PO model.
+The second contrast holds architecture size fixed, although alternative orders
+also change threshold event frequencies and the interaction with regularization.
+It measures usefulness of the correct order for this method, not a universal
+causal quantity.
+
+For the primary PO order experiment, exclude identity and reversal from
+random-order controls. For a symmetric link,
+reversal maps $f$ to $-f$ and finite cutpoints to $-\alpha_{K-k}$, followed by a
+common shift to restore the anchor. The PO family is therefore closed under
+reversal. A parameter-transform test verifies this identity independently of
+optimizer variability. For $K=2$, no nontrivial non-reversal order remains.
+
+That argument is specific to the probability family and its parameterization.
+A finite continuation network can change approximation and regularization under
+reversal; the unrestricted simplex equivalence alone does not promise identical
+fits. A running-minimum GBM repair is direction-dependent even at fixed raw
+probabilities, as shown in \eqref{eq:gbm-running-min}. Reversal is therefore a
+useful separate diagnostic for that comparator, not an invariance to assume.
+
+\subsection{Simulations and estimands}
+Use known-probability generators with increasing departures from PO: a shared
+nonlinear location with logistic noise; a feature-dependent scale; ordered
+input-dependent gaps; and unrelated nonlinear softmax logits. Every generator
+still defines a categorical distribution with ordered labels. The last simply
+does not deliberately encode low-complexity shared ordinal structure.
+
+Vary sample size and category count, then introduce imbalance. Fix generator
+parameters using a separate calibration population rather than test rows. For
+a test covariate sample of size $M$, the oracle distributional error is
+\begin{equation}
+ \widehat R_{\mathrm{KL}}=
+ \frac1M\sum_{i=1}^M\sum_{k=1}^K
+ p_k^*(x_i)\log\frac{p_k^*(x_i)}{\widehat p_k(x_i)}.
+\end{equation}
+It equals expected categorical NLL minus a truth-dependent entropy term and
+avoids additional sampled-label noise. Held-out NLL remains the primary
+observable score on real data.
+
+Report normalized RPS, category and threshold calibration, accuracy using the
+predictive mode, and absolute rank error using a predictive median:
+\begin{equation}
+ \widehat y_{\mathrm{mode}}=\argmax_kp_k,
+ \qquad
+ \widehat y_{\mathrm{median}}=\min\{k:C_k\ge1/2\}.
+\end{equation}
+Average initialization seeds and order permutations within each independently
+generated dataset before constructing intervals across dataset repetitions.
+Overlapping folds, multiple seeds on one dataset, and test rows are not
+independent replications of the whole training procedure. Real grouped or
+temporal data require appropriate splits and uncertainty units.
+
+\section{Implementation and remaining extensions}
+
+The supplied package separates model, data handling, training, prediction,
+evaluation, and serialization. Its existing \texttt{heads.py} and
+\texttt{losses.py} preserve \texttt{model(X)} returning normalized category
+log probabilities, with one training loop.
+
+\begin{enumerate}
+ \item \textbf{Implemented baseline.} PO and softmax heads support the three
+ losses. The default remains PO with categorical NLL. Checkpoint format 2
+ stores the head name, options, parameters, scaling, and ordered labels;
+ version-1 migration is explicit.
+ \item \textbf{Implemented flexible heads.} The names \texttt{continuation}
+ and \texttt{cumulative} select the two reviewed heads. Focused checks verify
+ the conditional-subset loss and gradients, arbitrary positive probability
+ reconstruction, binary reductions, PO nesting, extreme-value arithmetic,
+ all three training objectives, and save/load prediction recovery.
+ \item \textbf{GBM prototypes.} Document multiclass and Frank--Hall fits as
+ separate backends. Their prediction persistence, label handling, stage
+ accounting, and repair/selection policy need completion before integration.
+ \item \textbf{Controlled experiments.} Existing pilot reports do not
+ establish universal method rankings or absence of ordinal inductive bias.
+ Continue with known-probability simulations and paired order controls.
+ Save seeds, splits, configurations, complete histories, predictions, and
+ method-specific budget flags. Best epoch and total epochs run are different
+ quantities; early stopping does not prove numerical or statistical convergence.
+ \item \textbf{Proposed heads.} Identified location--scale, binomial, and
+ ordered-probit variants remain extensions. Bayesian inference and group
+ dependence require additional modeling beyond a new output head.
+\end{enumerate}
+
+Compute NLL directly from log probabilities. For cumulative BCE, obtain log-CDF
+and log-survival values with log-space prefix and suffix sums. For continuation,
+use log-sigmoid terms and cumulative sums for paths. For a varying-gap cumulative
+head, \eqref{eq:stable} applies pointwise in $x$. Explicit clipping of negative
+probabilities is not a substitute for a valid parameterization.
+
+Posterior inference is distinct from these prediction architectures. A
+categorical draw at fitted parameters accounts for outcome randomness only.
+Priors and a posterior inference procedure are needed for Bayesian parameter
+uncertainty. Using any of these conditional models inside FCS does not establish
+a compatible joint model across all features. Likewise, early stopping is an
+optimization/model-selection choice, not MCMC burn-in.
+
+\clearpage
+\begin{thebibliography}{99}
+\small
+\bibitem{cao2020}
+W. Cao, V. Mirjalili, and S. Raschka (2020).
+\emph{Rank consistent ordinal regression for neural networks with application
+to age estimation}. Pattern Recognition Letters, 140, 325--331.
+\href{https://arxiv.org/abs/1901.07884}{arXiv:1901.07884}.
+
+\bibitem{shi2023}
+X. Shi, W. Cao, and S. Raschka (2023).
+\emph{Deep neural networks for rank-consistent ordinal regression based on
+conditional probabilities}. Pattern Analysis and Applications.
+\href{https://arxiv.org/abs/2111.08851}{arXiv:2111.08851}.
+
+\bibitem{kook2021}
+L. Kook, L. Herzog, T. Hothorn, O. D\"urr, and B. Sick (2021).
+\emph{Deep and interpretable regression models for ordinal outcomes}.
+\href{https://arxiv.org/abs/2010.08376v4}{arXiv:2010.08376v4}.
+
+\bibitem{niu2016}
+Z. Niu et al. (2016).
+\emph{Ordinal regression with multiple output CNN for age estimation}.
+Proceedings of CVPR.
+\href{https://www.cv-foundation.org/openaccess/content_cvpr_2016/html/Niu_Ordinal_Regression_With_CVPR_2016_paper.html}{Open-access paper}.
+
+\bibitem{beckham2017}
+C. Beckham and C. Pal (2017).
+\emph{Unimodal probability distributions for deep ordinal classification}.
+Proceedings of ICML, PMLR 70.
+\href{https://proceedings.mlr.press/v70/beckham17a.html}{Paper and supplement}.
+
+\bibitem{hou2017}
+L. Hou, C.-P. Yu, and D. Samaras (2017).
+\emph{Squared Earth Mover's Distance-based loss for training deep neural networks}.
+\href{https://arxiv.org/abs/1611.05916v4}{arXiv:1611.05916v4}.
+
+\bibitem{gneiting2007}
+T. Gneiting and A. E. Raftery (2007).
+\emph{Strictly proper scoring rules, prediction, and estimation}.
+Journal of the American Statistical Association, 102, 359--378.
+\href{https://sites.stat.washington.edu/raftery/Research/PDF/Gneiting2007jasa.pdf}{Author-hosted paper}.
+
+\bibitem{pedregosa2017}
+F. Pedregosa, F. Bach, and A. Gramfort (2017).
+\emph{On the consistency of ordinal regression methods}.
+Journal of Machine Learning Research, 18(55), 1--35.
+\href{https://www.jmlr.org/papers/v18/15-495.html}{Open-access paper}.
+
+\bibitem{frank2001}
+E. Frank and M. Hall (2001).
+\emph{A simple approach to ordinal classification}.
+Proceedings of ECML, Lecture Notes in Computer Science, 2167, 145--156.
+\href{https://researchcommons.waikato.ac.nz/bitstreams/d4decc50-dcf2-486b-9860-0c650b92b173/download}{Author-hosted paper}.
+
+\bibitem{sklearnhgb}
+scikit-learn developers.
+\emph{HistGradientBoostingClassifier: API documentation}.
+\href{https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingClassifier.html}{Estimator documentation}.
+Accessed September 8, 2026. Head-review checks used scikit-learn 1.8.0;
+the neural heads themselves do not require scikit-learn.
+\end{thebibliography}
+\end{document}

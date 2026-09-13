@@ -1,0 +1,253 @@
+"""Probability heads: shared features to normalized category log probabilities.
+
+Every head maps Tensor[rows, features] to Tensor[rows, K] log probabilities.
+Heads differ in the structure they impose; they do not differ in that contract.
+Properties such as `latent_score` and `cutpoints` belong to the heads that
+define them, so generic training and prediction must not assume they exist.
+"""
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+
+def cutpoints(raw_gaps):
+    """K-1 finite cutpoints: the first is zero, the remaining gaps are positive."""
+    return torch.cat([raw_gaps.new_zeros(1), F.softplus(raw_gaps).cumsum(0)])
+
+
+def assert_normalized(log_p, tolerance=1e-5):
+    """Raise if category log probabilities do not sum to one.
+
+    Probabilities are never clipped or renormalized in place: a violation means
+    the parameters left the range the likelihood identity can represent, and
+    silently rescaling would hide that.
+    """
+    total = log_p.logsumexp(dim=1)
+    worst = float(total.abs().max().detach())
+    if not (worst < tolerance):
+        raise FloatingPointError(
+            f"Category probabilities sum to exp({worst:.3g}) != 1. Cutpoints are "
+            "probably too far apart to be represented; rescale the features or "
+            "reduce the cutpoint magnitudes."
+        )
+
+
+def ordered_log_probs(score, raw_gaps, validate=True):
+    """Return (rows, K) log probabilities under standard logistic latent noise.
+
+    For neighboring logits a < b with gap d = softplus(rho),
+    log(sigmoid(b) - sigmoid(a))
+      = logsigmoid(b) + logsigmoid(-a) + logsigmoid(rho).
+    The last equality uses 1 - exp(-softplus(rho)) = sigmoid(rho).
+    It avoids cancellation and remains usable for tiny gaps and extreme scores.
+
+    The identity assumes the represented gap b - a equals softplus(rho) exactly.
+    Very large cutpoints break that: adjacent cutpoints round to the same float
+    while logsigmoid(rho) still contributes the intended positive gap, so the
+    probabilities stop summing to one. Computing in float64 pushes that boundary
+    far out; `assert_normalized` catches whatever remains beyond it.
+    """
+    dtype = torch.promote_types(score.dtype, raw_gaps.dtype)
+    score = score.to(torch.float64)
+    raw_gaps = raw_gaps.to(torch.float64)
+    z = cutpoints(raw_gaps)[None, :] - score[:, None]
+    first = F.logsigmoid(z[:, :1])
+    middle = F.logsigmoid(z[:, 1:]) + F.logsigmoid(-z[:, :-1])
+    middle = middle + F.logsigmoid(raw_gaps)[None, :]
+    last = F.logsigmoid(-z[:, -1:])
+    log_p = torch.cat([first, middle, last], dim=1)
+    if validate:
+        assert_normalized(log_p)
+    return log_p.to(dtype)
+
+
+class ProportionalOddsHead(nn.Module):
+    """Shared scalar score and global ordered cutpoints; constant logit-CDF gaps.
+
+    h(k, x) = alpha_k - f(x). The first finite cutpoint is anchored at zero and
+    subsequent gaps are softplus of free parameters, so the ordering holds
+    throughout training rather than only at an optimum.
+    """
+
+    name = "proportional_odds"
+
+    def __init__(self, in_features, n_classes):
+        super().__init__()
+        self.n_classes = n_classes
+        self.score = nn.Linear(in_features, 1)
+        self.raw_gaps = nn.Parameter(torch.zeros(n_classes - 2))
+
+    @property
+    def cutpoints(self):
+        """Reported in float64.
+
+        In float32, softplus underflows to exactly zero below about -104, so
+        adjacent cutpoints would be displayed as tied even though the likelihood
+        still separates them: `ordered_log_probs` takes its gap from
+        logsigmoid(raw_gaps), independently of the collapsed cutpoint values.
+        """
+        return cutpoints(self.raw_gaps.double())
+
+    def latent_score(self, features):
+        return self.score(features).squeeze(-1)
+
+    def forward(self, features):
+        return ordered_log_probs(self.latent_score(features), self.raw_gaps)
+
+
+class SoftmaxHead(nn.Module):
+    """Unrestricted category logits; the multiclass control with no ordinal structure."""
+
+    name = "softmax"
+
+    def __init__(self, in_features, n_classes):
+        super().__init__()
+        self.n_classes = n_classes
+        self.logits = nn.Linear(in_features, n_classes)
+
+    def forward(self, features):
+        return F.log_softmax(self.logits(features), dim=1)
+
+
+
+def continuation_log_probs(z, validate=True):
+    """Return (rows, K) log probabilities from K-1 conditional continuation logits.
+
+    Mathematical boundaries k=1,...,K-1 occupy columns k-1. Each logit
+    parameterizes r_k = P(Y > k | Y >= k), so by the chain rule
+
+        P(Y = k) = (1 - r_k) * prod_{j<k} r_j,     P(Y = K) = prod_j r_j.
+
+    Everything is accumulated in log space as sums of logsigmoid terms, so the
+    result is normalized for *arbitrary* logits and needs no ordering constraint:
+    the products telescope exactly. This is the structural difference from
+    differencing independent cumulative classifiers, where nothing prevents the
+    survival curve from rising and the differences from going negative.
+    Accumulation and returned log probabilities use float64: several finite
+    float32 log probabilities can otherwise overflow when added along a path.
+    """
+    z = z.to(torch.float64)
+    log_continue = F.logsigmoid(z)           # log r_k
+    log_stop = F.logsigmoid(-z)              # log (1 - r_k)
+    prefix = log_continue.cumsum(dim=1)      # sum_{j<=k} log r_j
+    carried = torch.cat([prefix.new_zeros(len(prefix), 1), prefix[:, :-1]], dim=1)
+    log_p = torch.cat([log_stop + carried, prefix[:, -1:]], dim=1)
+    if validate:
+        if not torch.isfinite(log_p).all():
+            raise FloatingPointError("Continuation head produced nonfinite log probabilities.")
+        assert_normalized(log_p)
+    return log_p
+
+
+class ContinuationHead(nn.Module):
+    """CORN-style sequential conditional factorization.
+
+    K-1 continuation logits share the feature network but have separate final
+    weights, so this drops the shared-score restriction: a feature may act
+    differently at every boundary. Trained with the ordinary categorical NLL it
+    has the CORN conditional-subset likelihood numerator: the indicator
+    1{Y >= k} selects precisely the terms on the observed category's path.
+    Our common NLL divides by rows; the original CORN loss divides by the
+    number of eligible binary tasks. Other common losses remain available,
+    but those head/loss combinations are not the original CORN objective.
+
+    Unlike a cumulative head there are no cutpoints and no shared latent
+    location. The derived survival probabilities cannot cross, although the
+    continuation probabilities themselves need not be ordered. Every finite
+    logit vector defines a valid distribution in exact arithmetic.
+    """
+
+    name = "continuation"
+
+    def __init__(self, in_features, n_classes):
+        super().__init__()
+        self.n_classes = n_classes
+        self.logits = nn.Linear(in_features, n_classes - 1)
+
+    def forward(self, features):
+        return continuation_log_probs(self.logits(features))
+
+
+
+def transformation_log_probs(first, raw_gaps, validate=True):
+    """Return (rows, K) log probabilities from an ordered transformation h(k, x).
+
+    The conditional CDF is C_k = sigmoid(h(k, x)) with
+
+        h(1, x) = a(x),   h(k, x) = h(k-1, x) + softplus(g_k(x)).
+
+    The gaps vary with x, which relaxes proportional odds while keeping the
+    thresholds ordered for every row and every parameter value. Because an
+    adjacent gap is still exactly softplus of something, the same cancellation-free
+    identity used for constant cutpoints applies unchanged:
+
+        log[sigmoid(b) - sigmoid(a)] = logsigmoid(b) + logsigmoid(-a) + logsigmoid(rho).
+
+    `first` is deliberately unconstrained. Anchoring it at zero would force
+    C_1 = 1/2 for every row, and adding a separate feature-dependent shift on top
+    of feature-dependent thresholds would make the decomposition unidentified:
+    only their difference is estimable, so the transformation is predicted directly.
+    """
+    first = first.to(torch.float64)
+    raw_gaps = raw_gaps.to(torch.float64)
+    # Apply the defining recurrence directly. Computing first + cumsum(gaps)
+    # first loses small later gaps when a large negative first threshold cancels
+    # a large positive gap (e.g. first=-1e20, raw_gaps=[1e20, 0]).
+    thresholds = [first]
+    for gap in F.softplus(raw_gaps).unbind(dim=1):
+        thresholds.append(thresholds[-1] + gap)
+    h = torch.stack(thresholds, dim=1)
+    head_col = F.logsigmoid(h[:, :1])
+    middle = F.logsigmoid(h[:, 1:]) + F.logsigmoid(-h[:, :-1]) + F.logsigmoid(raw_gaps)
+    tail = F.logsigmoid(-h[:, -1:])
+    log_p = torch.cat([head_col, middle, tail], dim=1)
+    if validate:
+        if not torch.isfinite(log_p).all():
+            raise FloatingPointError("Cumulative head produced nonfinite log probabilities.")
+        assert_normalized(log_p)
+    return log_p
+
+
+class FlexibleCumulativeHead(nn.Module):
+    """ONTRAM-style complex-intercept head with input-dependent softplus gaps.
+
+    One free first threshold logit and K-2 positive gaps, all functions of the
+    shared features. The proportional-odds head is the special case in which the
+    gaps do not depend on x, so this nests it: constant gaps and a first value of
+    -f(x) reproduce its distribution. This is mathematical nesting, not a promise
+    of bitwise equality between different floating-point accumulation orders.
+    ONTRAM's published exponential gaps are replaced by softplus here; this is
+    a related parameterization, not a reproduction of its complete architecture.
+
+    Thresholds stay ordered for arbitrary parameters, so the distribution is
+    valid in exact arithmetic -- unlike independent cumulative classifiers,
+    which can cross. Numerical checks still apply at extreme parameter values.
+    """
+
+    name = "cumulative"
+
+    def __init__(self, in_features, n_classes):
+        super().__init__()
+        self.n_classes = n_classes
+        # column 0 is the free first threshold; the rest are raw gaps.
+        self.transform = nn.Linear(in_features, n_classes - 1)
+
+    def forward(self, features):
+        out = self.transform(features)
+        return transformation_log_probs(out[:, 0], out[:, 1:])
+
+
+HEADS = {
+    ProportionalOddsHead.name: ProportionalOddsHead,
+    SoftmaxHead.name: SoftmaxHead,
+    ContinuationHead.name: ContinuationHead,
+    FlexibleCumulativeHead.name: FlexibleCumulativeHead,
+}
+
+
+def make_head(name, in_features, n_classes, **options):
+    """Construct a head by name; an explicit switch, not a plugin registry."""
+    if name not in HEADS:
+        raise ValueError(f"Unknown head {name!r}; choose from {sorted(HEADS)}.")
+    return HEADS[name](in_features, n_classes, **options)

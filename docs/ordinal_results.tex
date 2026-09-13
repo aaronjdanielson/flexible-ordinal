@@ -1,0 +1,870 @@
+\documentclass[11pt]{article}
+\usepackage[margin=0.95in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage[section]{placeins}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={Neural Ordinal Regression: Models, Experimental Design, and Benchmark Results}}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.4em}
+\setlength{\emergencystretch}{2em}
+\clubpenalty=10000
+\widowpenalty=10000
+\setlist[itemize]{leftmargin=*,itemsep=0.15em,topsep=0.2em}
+\setlist[enumerate]{leftmargin=*,itemsep=0.2em,topsep=0.2em}
+\newcommand{\Prb}{\mathbb P}
+\newcommand{\ind}{\mathbf 1}
+\newcommand{\sig}{\sigma}
+\newcommand{\spplus}{\operatorname{softplus}}
+\newcommand{\logit}{\operatorname{logit}}
+\newcommand{\NLL}{\operatorname{NLL}}
+\newcommand{\RPS}{\operatorname{RPS}}
+\newcommand{\ECE}{\operatorname{ECE}}
+\title{Neural Ordinal Regression\\[0.3em]
+\large Models, Experimental Design, and Benchmark Results}
+\author{}
+\date{Revised September 8, 2026}
+
+\begin{document}
+\maketitle
+\vspace{-1.3em}
+\begin{abstract}
+This report examines whether ordinal probability parameterizations improve
+prediction on seven tabular benchmarks. Four neural heads share a feature
+architecture and fitting procedure; two gradient-boosting comparators and two
+additional proportional-odds training objectives provide complementary
+comparisons. The reported design comprises 456 fits, with three optimization
+seeds on one fixed split per dataset. The nonlinear proportional-odds model
+shows the largest degradation under category-order permutations, while the
+smallest natural-order mean test log loss varies across datasets. These are
+distinct observations: sensitivity to category order does not establish a
+predictive advantage over multiclass classification. Additional diagnostics
+identify substantial differences in selected training epochs and zero-probability
+events after Frank--Hall monotonicity repair. Calibration simulation means are
+reported as reference values, without an unsupported declaration of calibration
+or miscalibration. The numerical results are retained from the supplied reports;
+this revision clarifies their mathematical definitions, provenance, and limits
+rather than presenting a new benchmark run.
+\end{abstract}
+
+\section{Study Objectives and Scope}
+\label{sec:scope}
+
+The scientific question is whether using the order of an outcome improves
+out-of-sample probability prediction relative to an unrestricted multiclass
+model. Three comparisons address different parts of this question:
+\begin{enumerate}
+\item \textbf{Predictive performance:} compare each ordinal model with softmax
+on the natural category order.
+\item \textbf{Order sensitivity:} compare the same model fitted under the natural
+order and under predeclared permutations.
+\item \textbf{Training objective:} hold the proportional-odds architecture fixed
+and compare categorical negative log likelihood, cumulative binary
+cross-entropy, and ranked probability score.
+\end{enumerate}
+The benchmark estimates these contrasts for specified fitting procedures on
+specified splits. It does not identify a universally preferable model or
+establish that a winning model's structural assumptions hold in the population.
+
+The six principal model families are proportional odds (PO), a flexible
+cumulative transformation (ONTRAM-style), a continuation model (CORN-style),
+softmax, Frank--Hall gradient boosting (GBM-FH), and multiclass gradient boosting
+(GBM-MC). The four neural models use categorical NLL in the primary comparison.
+Two additional PO loss choices give eight evaluated configurations. On each of
+six small datasets there are three orders (natural and two permutations) and
+three optimization seeds; Fireman has three natural-order fits per configuration.
+Thus the reported design count is
+\begin{equation}
+8\{6\cdot 3\cdot 3+1\cdot 1\cdot 3\}=456.
+\end{equation}
+This reconciles the reported total with the configuration count. It is not an
+independent audit of a 456-row run manifest.
+
+\section{Probability Models and Training Objectives}
+\label{sec:models}
+
+\subsection{Notation and probability requirements}
+
+Let $(x_i,y_i)$ denote an observation, with $x_i\in\mathbb R^p$ and mathematical
+category rank $y_i\in\{1,\ldots,K\}$. Original labels are mapped to ranks using an
+explicit class order. The implementation stores ranks from zero; this indexing
+change has no statistical effect. Write
+\begin{equation}
+p_k(x)=\Prb(Y=k\mid x),\qquad
+C_k(x)=\Prb(Y\leq k\mid x)=\sum_{j=1}^{k}p_j(x),
+\label{eq:probability}
+\end{equation}
+with $C_0(x)=0$ and $C_K(x)=1$. A valid probability model has
+$p_k(x)\geq0$ and $\sum_{k=1}^Kp_k(x)=1$. The neural models below have strictly
+positive probabilities for finite parameters in exact arithmetic.
+
+All neural heads receive a learned feature vector $h_\theta(x)$. The compared
+feature networks have two hidden layers of width 32 and SiLU activations.
+Shared architecture does not imply identical parameter counts, fitted features,
+optimization paths, or effective regularization across heads.
+
+\subsection{Nonlinear proportional odds}
+
+The latent formulation is
+\begin{equation}
+Y_i^*=f_\theta(x_i)+\varepsilon_i,\qquad
+\varepsilon_i\sim\operatorname{Logistic}(0,1),\qquad
+Y_i=k\ \Longleftrightarrow\ \alpha_{k-1}<Y_i^*\leq\alpha_k,
+\end{equation}
+where $\alpha_0=-\infty$, $\alpha_K=+\infty$, and the finite cutpoints increase.
+Consequently,
+\begin{align}
+C_k(x)&=\sig\{\alpha_k-f_\theta(x)\},\\
+p_k(x)&=\sig\{\alpha_k-f_\theta(x)\}
+       -\sig\{\alpha_{k-1}-f_\theta(x)\}.
+\label{eq:po}
+\end{align}
+Here $\sig(z)=(1+e^{-z})^{-1}$. The implementation anchors $\alpha_1=0$ and sets
+$\alpha_k=\alpha_{k-1}+\spplus(\rho_k)$ for $k=2,\ldots,K-1$, where
+$\spplus(u)=\log(1+e^u)$. The score includes an intercept. The anchor resolves
+latent location and the fixed logistic scale resolves latent scale.
+
+The restriction concerns covariate effects on every cumulative logit:
+\begin{equation}
+\logit C_k(x)-\logit C_k(x')
+=-\{f_\theta(x)-f_\theta(x')\},
+\qquad k=1,\ldots,K-1.
+\label{eq:po-restriction}
+\end{equation}
+Allowing $f_\theta$ to be nonlinear does not relax this restriction.
+
+\subsection{Flexible cumulative transformation}
+
+The implemented ONTRAM-style head predicts the transformation directly:
+\begin{align}
+a_1(x)&=a(x),\\
+a_k(x)&=a_{k-1}(x)+\spplus\{g_k(x)\},
+\qquad k=2,\ldots,K-1,\\
+C_k(x)&=\sig\{a_k(x)\},\qquad p_k(x)=C_k(x)-C_{k-1}(x).
+\label{eq:cumulative}
+\end{align}
+The functions $a$ and $g_k$ are separate affine outputs of the shared feature
+network. The first transformation value is unrestricted; anchoring it to zero
+would incorrectly impose $C_1(x)=1/2$ for every input. No separate
+input-dependent location shift is added, because only its difference from the
+transformation would be identified.
+
+This head follows the complex-intercept construction of ONTRAM
+\cite{kook2021}, using softplus rather than exponential gaps. It is a related
+parameterization, not a reproduction of the full published architecture.
+Setting $a(x)=-f_\theta(x)$ and all $g_k(x)=\rho_k$ recovers
+Equation~\eqref{eq:po}. Input-dependent gaps allow departures from proportional
+odds while preserving noncrossing cumulative probabilities.
+
+\subsection{Conditional continuation model}
+
+For the CORN-style head, let
+\begin{equation}
+r_k(x)=\Prb(Y>k\mid Y\geq k,x)=\sig\{z_k(x)\},
+\qquad k=1,\ldots,K-1,
+\end{equation}
+where each $z_k$ is a separate output of the shared feature network. Define
+$Q_0(x)=1$ and $Q_k(x)=\prod_{j=1}^k r_j(x)$. Then
+\begin{equation}
+p_k(x)=
+\begin{cases}
+Q_{k-1}(x)\{1-r_k(x)\},&k<K,\\
+Q_{K-1}(x),&k=K.
+\end{cases}
+\label{eq:corn}
+\end{equation}
+The $r_k$ need not be ordered. The derived survival probabilities $Q_k=\Prb(Y>k\mid
+x)$ are nonincreasing because every factor lies in $(0,1)$.
+
+For one observation the categorical NLL is exactly
+\begin{equation}
+-\log p_y(x)=
+-\sum_{k=1}^{K-1}\ind\{y\geq k\}
+\left[
+\ind\{y>k\}\log r_k(x)
++\ind\{y=k\}\log\{1-r_k(x)\}
+\right].
+\label{eq:corn-loss}
+\end{equation}
+The eligibility indicator selects the conditional binary tasks traversed by that
+observation. This is the CORN likelihood numerator \cite{shi2023}. The package
+averages it over observations; the original CORN objective divides by the number
+of eligible binary tasks. On a fixed full dataset, these normalizations differ
+by a constant; within minibatches the factor depends on batch composition and
+can interact with optimization and regularization.
+
+\subsection{Multiclass and gradient-boosting comparators}
+
+The softmax head uses $K$ logits $v_k(x)$:
+\begin{equation}
+p_k(x)=\frac{\exp v_k(x)}{\sum_{j=1}^K\exp v_j(x)}.
+\end{equation}
+It has no explicit dependence on category adjacency.
+
+GBM-MC uses a histogram gradient-boosted multiclass classifier. GBM-FH uses
+$K-1$ independent boosted binary models to estimate
+$q_k(x)=\Prb(Y>k\mid x)$ \cite{frank2001}. With $q_0=1$ and $q_K=0$, raw
+differencing gives $p_k=q_{k-1}-q_k$. Independent estimates may cross, so the
+implemented comparator first applies
+\begin{equation}
+\widetilde q_k(x)=\min_{1\leq j\leq k}q_j(x),\qquad
+\widetilde q_0=1,\quad \widetilde q_K=0,\qquad
+\widetilde p_k=\widetilde q_{k-1}-\widetilde q_k.
+\label{eq:fh}
+\end{equation}
+This is a running-minimum repair, not least-squares isotonic regression.
+It yields a valid distribution, but ties can give exact zero masses.
+
+\subsection{Training losses and numerical evaluation}
+
+For a training set of size $n$, write $t_{ik}=\ind\{y_i\leq k\}$. The three
+implemented empirical objectives are
+\begin{align}
+\widehat R_{\mathrm{NLL}}
+&=-\frac1n\sum_{i=1}^n\log p_{y_i}(x_i), \label{eq:nll}\\
+\widehat R_{\mathrm{CBCE}}
+&=-\frac{1}{n(K-1)}
+\sum_{i=1}^n\sum_{k=1}^{K-1}
+\left[t_{ik}\log C_k(x_i)+(1-t_{ik})\log\{1-C_k(x_i)\}\right],
+\label{eq:cbce}\\
+\widehat R_{\mathrm{RPS}}
+&=\frac{1}{n(K-1)}
+\sum_{i=1}^n\sum_{k=1}^{K-1}
+\{C_k(x_i)-t_{ik}\}^2.
+\label{eq:rps}
+\end{align}
+CBCE is a sum of binary log scores for nested events, not the categorical
+likelihood. With the PO head it is a CORAL-style objective after reversing
+the binary event convention, subject to the stated boundary averaging and
+explicit cutpoint constraints \cite{cao2020}.
+
+All three objectives are proper for the full categorical distribution when the
+model class is unrestricted: the cumulative probabilities uniquely determine
+the category masses \cite{gneiting2007}. Under a restricted model, their population optima need not
+coincide. The same numerical weight-decay coefficient or learning rate also does
+not make their finite-sample fitting procedures equivalent.
+
+Category NLL is evaluated in log space without replacing small probabilities
+by a fixed epsilon. For adjacent cumulative logits $u<v$ with
+$v-u=\spplus(\rho)$, the stable identity is
+\begin{equation}
+\log\{\sig(v)-\sig(u)\}
+=\log\sig(v)+\log\sig(-u)+\log\sig(\rho).
+\label{eq:stable}
+\end{equation}
+Continuation probabilities use sums of log continuation and log stopping terms.
+Mathematical normalization does not eliminate floating-point limitations;
+finite-value and normalization checks remain necessary. The methods companion
+provides the implementation details.
+
+\section{Experimental Design and Evaluation}
+\label{sec:design}
+
+\subsection{Datasets and partitions}
+
+Table~\ref{tab:data} records the versions represented in the supplied reports.
+Class labels are explicitly declared: in particular, LEV uses $0$--$4$ and SWD
+uses $2$--$5$. The loader checks source-file hashes, parsed dimensions, and label
+sets. Wine Quality comes from UCI; the four small evaluation datasets use the
+recorded OpenML files; Fireman uses the CORN repository.
+
+\begin{table}[htbp]
+\centering
+\caption{Benchmark metadata and reported held-out sample sizes. Label ranges
+refer to the original files, not the internal rank encoding.}
+\label{tab:data}
+\begin{tabular}{lrrrrl}
+\toprule
+Dataset & Total $n$ & Features & $K$ & $n_{\mathrm{test}}$ & Labels\\
+\midrule
+Wine red   & 1599  & 11 & 6  & 318  & 3--8\\
+Wine white & 4898  & 11 & 7  & 980  & 3--9\\
+ERA        & 1000  & 4  & 9  & 199  & 1--9\\
+ESL        & 488   & 4  & 9  & 99   & 1--9\\
+LEV        & 1000  & 4  & 5  & 200  & 0--4\\
+SWD        & 1000  & 10 & 4  & 202  & 2--5\\
+Fireman    & 40768 & 10 & 16 & 8152 & 1--16\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The main study uses one fixed stratified train/validation/test split per dataset,
+reported with split seed zero, and three optimization seeds. The splitter's
+default proportions are 60/20/20, subject to integer rounding and ensuring that
+every category reaches training. Natural class frequencies are retained rather
+than balanced by resampling. These are newly constructed partitions, so scores
+are not directly interchangeable with published results on other partitions.
+The separate balanced Fireman partition is not used in these tables.
+
+The same row partitions are reused across methods and orders. Neural feature
+means and standard deviations are fitted on training rows only. Validation data
+select checkpoints; test data are reserved for the reported evaluation.
+Optimization seeds affect initialization and minibatch order, not the main
+study's split.
+
+\subsection{Fitting, regularization, and checkpoint selection}
+
+The neural protocol uses a $(32,32)$ SiLU MLP, Adam with learning rate $10^{-3}$,
+and weight decay $10^{-4}$. No architecture or hyperparameter search is reported.
+Validation-based epoch selection is nevertheless a form of model selection.
+
+The implementation excludes the PO head's global raw-gap parameters from weight
+decay. Other learned network parameters, including the cumulative head's
+input-dependent gap-generating weights, remain penalized. Consequently, a
+comparison at fixed numerical weight decay does not hold the induced functional
+penalty constant across heads.
+
+For validation NLL $V_e$ at epoch $e$, the returned epoch is
+\begin{equation}
+e^*=\mathop{\arg\min}_{1\leq e\leq E_{\mathrm{run}}} V_e,
+\label{eq:checkpoint}
+\end{equation}
+with the first occurrence retained on an exact tie. Early stopping uses a
+patience counter and a minimum-improvement threshold; the checkpoint can improve
+by less than that threshold without resetting the counter. Record $e^*$,
+$E_{\mathrm{run}}$, the allowed cap $E_{\max}$, and the stopping reason separately.
+Neither $e^*$ nor an early-stopping event proves optimization convergence.
+
+The boosting code grows ensembles in stages of 25 iterations, with its own
+validation-based selection rather than the estimator's internal validation
+resample. Function defaults are 500 maximum iterations and patience of five
+stages; run-specific settings should be recovered from the run records.
+GBM-MC selects by multiclass validation log loss. GBM-FH selects each threshold
+model by its own binary validation log loss, not by the categorical NLL of the
+final repaired distribution. The neural and boosting selection rules therefore
+differ, even when their validation rows are identical.
+
+A cap-sensitive fit must be flagged before interpreting a performance contrast.
+The supplied benchmark notes identify a budget-limited Fireman PO/RPS fit;
+its reported aggregate is marked in Table~\ref{tab:loss}. The available summaries
+do not support a blanket assertion that every capped run was excluded.
+
+\subsection{Predictive scores and decision rules}
+
+For the held-out set $\mathcal T_d$ of dataset $d$, seed $s$, and fitted method
+$m$, define
+\begin{equation}
+\widehat L_{dms}
+=-\frac{1}{|\mathcal T_d|}
+\sum_{i\in\mathcal T_d}\log\widehat p_{dms,y_i}(x_i).
+\label{eq:test-nll}
+\end{equation}
+Natural-order table entries are $\overline L_{dm}=S^{-1}\sum_{s=1}^S
+\widehat L_{dms}$ with $S=3$. Logarithms are natural, so NLL differences have
+units of nats per observation. If any observed category has predicted
+probability zero, NLL is $+\infty$, a defined extended-real score.
+
+Held-out RPS uses Equation~\eqref{eq:rps} on test rows. Accuracy uses
+$\widehat y_{\mathrm{mode}}(x)=\arg\max_k\widehat p_k(x)$. Rank MAE uses
+\begin{equation}
+\widehat y_{\mathrm{med}}(x)
+=\min\{k:\widehat C_k(x)\geq1/2\},\qquad
+\widehat{\mathrm{MAE}}_{\mathrm{rank}}
+=\frac{1}{|\mathcal T_d|}\sum_{i\in\mathcal T_d}
+|\widehat y_{\mathrm{med}}(x_i)-y_i|.
+\end{equation}
+The median is a Bayes action for absolute rank loss, whereas the mode is a Bayes
+action for 0--1 loss. Rank differences do not use numerical spacings between
+original labels.
+
+\subsection{Paired contrasts and category-order controls}
+
+For an ordinal method $m$, define its predictive improvement over softmax by
+\begin{equation}
+\widehat G_{dm}
+=\frac1S\sum_{s=1}^S
+\{\widehat L_{d,\mathrm{softmax},s}-\widehat L_{dms}\}.
+\label{eq:gain}
+\end{equation}
+Positive $\widehat G_{dm}$ favors the ordinal method.
+
+Separately, let $\pi$ be a permutation assigning each original rank $k$ a new
+training rank $\pi(k)$. After refitting, restore columns by
+$\widehat p^{(\pi,\mathrm{restored})}_k(x)
+=\widehat p^{(\pi)}_{\pi(k)}(x)$ and score the original test labels.
+For a predeclared set $\Pi_d$ of $J_d$ permutations, define
+\begin{equation}
+\widehat A_{dm}
+=\frac1S\sum_{s=1}^S
+\left\{\frac1{J_d}\sum_{\pi\in\Pi_d}
+\widehat L_{dms}^{(\pi,\mathrm{restored})}
+-\widehat L_{dms}^{(\mathrm{natural})}\right\}.
+\label{eq:order}
+\end{equation}
+Positive $\widehat A_{dm}$ means the chosen permutations worsen NLL for that
+fitting procedure. It is not the gain in Equation~\eqref{eq:gain}.
+
+The small-dataset experiments use two permutations, selected before fitting,
+excluding identity and reversal. Reversal preserves adjacency and is an exact
+symmetry of the logistic PO family after reversing and recentering cutpoints and
+negating the score. It need not preserve a finite continuation parameterization
+or the directional running-minimum repair. Two permutations are a limited
+stress test, not an exhaustive average over all possible orders. Fireman has
+no reported permutation experiment.
+
+\subsection{Uncertainty and the unit of replication}
+
+Pairing methods on the same rows removes one source of variation from their
+difference. Three optimization seeds on one split estimate variability due to
+the fitting algorithm conditional on that split; they do not estimate the
+variability of training on a new sample. Likewise, permutations of one dataset
+are repeated measurements, not independent datasets.
+
+The tables support descriptive rankings on the observed splits. They do not
+provide confidence intervals for expected generalization differences. With
+row-level predictions and an appropriate independence assumption, paired
+resampling of test rows could quantify test-sample uncertainty conditional on
+the fitted models. Assessing the full training procedure additionally requires
+refitting within a suitable resampling design; grouped or temporal data require
+corresponding dependence-aware partitions. No such uncertainty analysis is
+reported here.
+
+\section{Benchmark Results}
+\label{sec:results}
+
+\subsection{Natural-order predictive log loss}
+
+\begin{table}[htbp]
+\centering
+\caption{Reported mean test NLL over three optimization seeds. Bold indicates the
+smallest reported mean in each row, without an inference of statistical
+superiority. All four neural columns use categorical NLL for training.}
+\label{tab:nll}
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{lrrrrrrr}
+\toprule
+Dataset & $K$ & PO & ONTRAM & CORN & Softmax & GBM-FH & GBM-MC\\
+\midrule
+SWD        & 4  & 0.9598 & \textbf{0.9076} & 0.9117 & 0.9124 & 0.9465 & 0.9692\\
+LEV        & 5  & 0.9036 & \textbf{0.8545} & 0.8766 & 0.8802 & $\infty$ & 0.9449\\
+Wine red   & 6  & 0.9408 & 0.9003 & 0.9034 & 0.9038 & 0.8936 & \textbf{0.8690}\\
+Wine white & 7  & 1.0551 & 1.0484 & 1.0519 & 1.0573 & $\infty$ & \textbf{0.9982}\\
+ERA        & 9  & 1.8105 & \textbf{1.8066} & 1.8095 & 1.8087 & $\infty$ & 1.9243\\
+ESL        & 9  & \textbf{0.7134} & 0.7736 & 0.8134 & 0.7758 & 0.7913 & 0.8524\\
+Fireman    & 16 & \textbf{1.2896} & 1.2979 & 1.3019 & 1.3060 & $\infty$ & 1.6881\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The smallest reported mean belongs to ONTRAM on SWD, LEV, and ERA, GBM-MC on the
+two wine datasets, and PO on ESL and Fireman. ONTRAM has lower mean NLL than PO
+on five of seven datasets; the ONTRAM-minus-PO differences range from $-0.0522$
+on SWD to $+0.0602$ on ESL. This is evidence about these configured models and
+splits, not proof that unrestricted gaps generally outperform global cutpoints.
+
+The supplied summary also reports seed-cell win counts of PO 7, ONTRAM 6,
+GBM-MC 6, CORN 1, softmax 1, and GBM-FH 0 across 21 dataset/seed cells.
+Those cells are not 21 independent dataset replications and do not establish a
+population ranking.
+
+On Fireman, PO and GBM-MC have reported rank MAE of $0.6997$ and $0.9096$,
+respectively, alongside their NLL difference in Table~\ref{tab:nll}.
+This does not establish that proportional odds is the true data-generating
+mechanism. The architecture, regularization, optimization, and data partition
+can all affect the result. Further tuning might improve validation-selected
+performance, but untuned test results are not a guaranteed lower bound on the
+test performance of a tuned procedure.
+
+\subsection{Sensitivity to category-order permutations}
+
+\begin{table}[htbp]
+\centering
+\caption{Reported permutation penalty $\widehat A_{dm}$ from
+Equation~\eqref{eq:order}, in nats per observation. Positive values favor the
+natural order. No Fireman permutation results are available.}
+\label{tab:order}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Dataset & PO/NLL & ONTRAM & CORN & Softmax & GBM-MC\\
+\midrule
+SWD        & $+0.2622$ & $+0.0162$ & $+0.0093$ & $+0.0000$ & $+0.0000$\\
+LEV        & $+0.3354$ & $+0.0391$ & $+0.0122$ & $+0.0021$ & $+0.0000$\\
+Wine red   & $+0.2665$ & $+0.0170$ & $+0.0174$ & $+0.0047$ & $+0.0000$\\
+Wine white & $+0.2159$ & $+0.0064$ & $-0.0025$ & $-0.0045$ & $+0.0000$\\
+ERA        & $+0.2201$ & $+0.0045$ & $-0.0001$ & $-0.0044$ & $+0.0000$\\
+ESL        & $+0.7757$ & $+0.0069$ & $-0.0690$ & $-0.0061$ & $+0.0000$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+PO has the largest positive permutation penalty on every dataset in
+Table~\ref{tab:order}. Its penalties range from $0.2159$ to $0.7757$ nats.
+ONTRAM's largest is $0.0391$; CORN's largest positive penalty is $0.0174$,
+although CORN improves by $0.0690$ on ESL under the selected permutations.
+These measurements show stronger sensitivity of the fitted PO procedure to the
+specified order. They do not show that only PO uses ordinal information.
+
+The distinction between sensitivity and predictive benefit is visible on ESL:
+PO's order penalty is $0.7757$, but its natural-order improvement over softmax is
+only $0.7758-0.7134=0.0624$ nats. A model can depend strongly on an ordering
+without beating a flexible multiclass alternative.
+
+At the level of unrestricted functions, both the cumulative and continuation
+constructions can represent any strictly positive probability vector. For
+example, a desired vector $p$ gives
+$a_k=\logit(\sum_{j\leq k}p_j)$ in the cumulative model and
+$r_k=(\sum_{j>k}p_j)/(\sum_{j\geq k}p_j)$ in the continuation model.
+This pointwise representational property does not imply equivalence of finite
+networks, regularization, optimization, or sample efficiency.
+
+Softmax is closed under output relabeling as a model family; independently
+trained finite runs need not give identical predictions. For the supplied
+GBM-MC implementation, changing the declared class order leaves the original
+training labels unchanged and changes only the output-column mapping. Restoring
+that mapping explains the exact zero entries here. Determinism alone would not
+prove permutation invariance for an arbitrary relabeling implementation.
+
+\subsection{Training-objective comparison within proportional odds}
+
+\begin{table}[htbp]
+\centering
+\caption{Reported mean \emph{test NLL} for three PO training objectives.
+All checkpoints were selected by validation NLL. The columns are not numerical
+values of the respective training losses.}
+\label{tab:loss}
+\begin{tabular}{lrrr}
+\toprule
+Dataset & NLL training & CBCE training & RPS training\\
+\midrule
+SWD        & 0.9598 & 0.9562 & 0.9520\\
+LEV        & 0.9036 & 0.9011 & 0.8933\\
+Wine red   & 0.9408 & 0.9406 & 0.9485\\
+Wine white & 1.0551 & 1.0559 & 1.0587\\
+ERA        & 1.8105 & 1.8378 & 1.8410\\
+ESL        & 0.7134 & 0.7005 & 0.7120\\
+Fireman    & 1.2896 & 1.2890 & $1.3019^{\dagger}$\\
+\bottomrule
+\end{tabular}
+
+\smallskip
+\begin{minipage}{0.95\linewidth}
+\footnotesize
+$^\dagger$The supplied benchmark notes flag a Fireman PO/RPS fit as
+budget-limited. Its reported aggregate is retained for traceability and should
+not enter a comparison restricted to completed, non-cap-sensitive fits until
+the run-level eligibility is resolved.
+\end{minipage}
+\end{table}
+
+CBCE-minus-NLL differences range from $-0.0129$ on ESL to $+0.0273$ on ERA.
+RPS training gives higher test NLL in four reported rows and lower NLL in three;
+one of the higher rows is the flagged Fireman aggregate. Several differences are
+small, but these tables do not establish equivalence of the objectives.
+
+The comparison holds architecture and numerical optimizer settings fixed.
+It does not hold effective regularization strength fixed under loss rescaling,
+and NLL-based checkpoint selection targets NLL rather than each training
+objective's own validation criterion. A conclusion about an RPS-oriented
+training procedure would require an explicitly chosen RPS selection rule and
+corresponding held-out comparisons. The present NLL table does not justify
+rejecting RPS as a training objective in general.
+
+\subsection{Selected checkpoints and training budgets}
+
+\begin{table}[htbp]
+\centering
+\caption{Reported selected epochs among natural-order neural fits. These
+statistics describe validation-selected checkpoints, not elapsed training time
+or a convergence diagnostic.}
+\label{tab:epochs}
+\begin{tabular}{lrr}
+\toprule
+Method & Median selected epoch & Range\\
+\midrule
+PO/NLL  & 436 & 156--2987\\
+ONTRAM  & 114 & 41--440\\
+CORN    & 113 & 62--344\\
+Softmax & 82  & 41--176\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The median selected PO epoch is approximately $3.8$ times the ONTRAM median,
+$3.9$ times the CORN median, and $5.3$ times the softmax median. These are ratios
+of medians, not paired speed ratios. Runtime also depends on cost per epoch,
+stopping overhead, and hardware.
+
+An earlier budget diagnostic reported that all $18/18$ PO runs reached a
+200-epoch cap with patience 20, compared with $0/18$ softmax runs.
+Table~\ref{tab:pilot} preserves that diagnostic's reported NLL contrasts.
+Its larger-budget values differ from the main fixed-split table; the supporting
+notes describe an earlier experiment in which the split also varied with seed.
+It is therefore kept separate from the primary analysis.
+
+\begin{table}[htbp]
+\centering
+\caption{Earlier training-budget diagnostic: reported test NLL difference
+PO minus softmax. Negative values favor PO. These are pilot results, not
+additional estimates from the main fixed-split experiment.}
+\label{tab:pilot}
+\begin{tabular}{lrr}
+\toprule
+Dataset & Larger-budget run & 200-epoch cap\\
+\midrule
+SWD      & $+0.029$ & $+0.256$\\
+Wine red & $+0.041$ & $+0.231$\\
+ESL      & $-0.024$ & $+0.705$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The pilot motivates checking whether conclusions are sensitive to an inadequate
+budget. Attribution of a change solely to the epoch cap requires matching all
+other run inputs and examining their histories. A larger budget is not itself
+evidence of convergence, and identical caps do not ensure that each procedure
+has received an adequate optimization opportunity.
+
+\subsection{Frank--Hall monotonicity and zero-probability events}
+
+\begin{table}[htbp]
+\centering
+\caption{Reported raw survival-curve crossings and infinite test-NLL fits.
+The crossing statistic is measured before the running-minimum repair.}
+\label{tab:crossing}
+\begin{tabular}{lrrr}
+\toprule
+Dataset & $K$ & Rows with a crossing & Fits with infinite NLL\\
+\midrule
+SWD        & 4  & 0.0\,\%   & 0/3\\
+Wine red   & 6  & 0.6\,\%   & 0/3\\
+ERA        & 9  & 8.5\,\%   & 3/3\\
+Wine white & 7  & 20.8\,\%  & 3/3\\
+LEV        & 5  & 30.0\,\%  & 3/3\\
+Fireman    & 16 & 97.5\,\%  & 3/3\\
+ESL        & 9  & 100.0\,\% & 0/3\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For raw estimates $q_{ik}$, the row-level crossing rate is
+\begin{equation}
+\widehat c=\frac1{n_{\mathrm{test}}}
+\sum_i \ind\{\exists k\in\{1,\ldots,K-2\}:q_{i,k+1}>q_{ik}\}.
+\end{equation}
+The supplied implementation uses a strict inequality; crossing magnitudes and a
+numerical tolerance should also be recorded for interpretation.
+
+A rise in the raw survival curve creates a negative probability under raw
+differencing. After Equation~\eqref{eq:fh}, probabilities are nonnegative and sum
+to one. A tied repaired pair instead yields $\widetilde p_k=0$.
+If $y_i=k$ for such a row, then
+\begin{equation}
+-\log\widetilde p_{y_i}(x_i)=+\infty.
+\end{equation}
+Thus the observed infinite NLL is compatible with a \emph{valid} repaired
+distribution. It is not an undefined score or proof that the final probability
+vector is invalid.
+
+ESL illustrates why the crossing rate alone is insufficient: every row has a
+raw crossing, yet the reported NLL remains finite. The relevant event for
+infinite NLL is zero probability at the observed label. The absence of crossings
+on SWD does not by itself validate the implementation or establish the cause of
+crossings elsewhere.
+
+Explicit uniform mixing,
+\begin{equation}
+p_k^{(\epsilon)}=(1-\epsilon)\widetilde p_k+\epsilon/K,
+\qquad 0<\epsilon<1,
+\end{equation}
+would guarantee $p_k^{(\epsilon)}\geq\epsilon/K$ and finite NLL. It defines a
+different predictive procedure, whose mixing parameter must be declared or
+selected using validation data. The supplied tables use no such mixing.
+RPS and the decision-rule metrics remain finite for the unsmoothed repaired
+distribution. A contrast involving $\infty-\infty$ must be marked undefined,
+rather than treated as zero or a finite mean difference.
+
+\section{Calibration Assessment}
+\label{sec:calibration}
+
+\subsection{Binned cumulative and classwise reliability}
+
+For each boundary $k$, divide the predicted cumulative probabilities into $B=10$
+equal-width bins. Let $\mathcal I_{kb}$ be the test rows in bin $b$, with count
+$n_{kb}$. For nonempty bins define
+\begin{equation}
+\overline C_{kb}=\frac1{n_{kb}}\sum_{i\in\mathcal I_{kb}}\widehat C_k(x_i),
+\qquad
+\overline t_{kb}=\frac1{n_{kb}}\sum_{i\in\mathcal I_{kb}}\ind\{y_i\leq k\}.
+\end{equation}
+The reported cumulative ECE convention is
+\begin{equation}
+\widehat{\ECE}_{\mathrm{cum}}
+=\frac1{K-1}\sum_{k=1}^{K-1}
+\sum_{b:n_{kb}>0}\frac{n_{kb}}{n_{\mathrm{test}}}
+\left|\overline C_{kb}-\overline t_{kb}\right|.
+\label{eq:ece}
+\end{equation}
+Empty bins contribute zero. Classwise ECE uses the same construction for
+$(\widehat p_k,\ind\{Y=k\})$ and averages over the $K$ categories. Cumulative
+reliability assesses nested events; it does not replace examination of individual
+category probabilities.
+
+A positive empirical ECE is expected in many finite samples even under correct
+probabilities because of the absolute sampling deviations in
+Equation~\eqref{eq:ece}. Its distribution depends on the fitted probabilities,
+category count, binning, and test size. There is no universal positive lower
+bound that applies to every realized dataset.
+
+\subsection{Conditional simulation reference}
+
+A reference distribution can be generated while holding the fitted predictions
+and test covariates fixed:
+\begin{equation}
+Y_i^{*(a)}\ \mathrel{\overset{\mathrm{ind}}{\sim}}\
+\operatorname{Categorical}\{\widehat p_1(x_i),\ldots,\widehat p_K(x_i)\},
+\qquad a=1,\ldots,A.
+\label{eq:simulation}
+\end{equation}
+For each replicate, recompute Equation~\eqref{eq:ece} using the simulated labels.
+Drawing one coherent categorical label per row preserves the dependence among
+its cumulative indicators. This reference assumes that the complete fitted
+conditional distribution is correct at the observed covariates, a stronger
+hypothesis than a single marginal reliability condition.
+
+\begin{table}[htbp]
+\centering
+\caption{Reported PO/NLL cumulative ECE and mean conditional simulation
+reference. The supplied summaries do not include reference intervals or Monte
+Carlo replicate counts. The reference mean is not a significance threshold.}
+\label{tab:calibration}
+\begin{tabular}{lrrr}
+\toprule
+Dataset & $n_{\mathrm{test}}$ & Observed ECE & Reference mean\\
+\midrule
+ESL        & 99   & 0.0401 & 0.0364\\
+ERA        & 199  & 0.0467 & 0.0457\\
+LEV        & 200  & 0.0437 & 0.0421\\
+SWD        & 202  & 0.0593 & 0.0477\\
+Wine red   & 318  & 0.0469 & 0.0310\\
+Wine white & 980  & 0.0152 & 0.0141\\
+Fireman    & 8152 & 0.0052 & 0.0050\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The reference values in Table~\ref{tab:calibration} are means of a simulation
+distribution, not calibration floors or upper critical values. Their proximity
+to the observed ECE cannot establish that a model is calibrated, that deviations
+are within sampling noise, or that the dataset cannot resolve miscalibration.
+A comparison requires the reference distribution, including its relevant
+quantiles and Monte Carlo precision.
+
+The earlier notes additionally report a Fireman PO/RPS ECE-to-reference ratio
+of $1.64$, compared with ratios around $1.04$--$1.05$ for certain other fits.
+A ratio of means alone is not a calibrated decision rule. These values do not
+establish a unique calibration defect for RPS training. Future reports should
+provide per-fit reliability bins, the number of simulation replicates, reference
+intervals, and a prespecified comparison rule; uncertainty from fitting on a new
+training sample remains a separate issue.
+
+\section{Interpretation and Reproducibility}
+\label{sec:interpretation}
+
+\subsection{Conclusions supported by the reported measurements}
+
+Within the reported fixed-split experiment, the PO fitting procedure is more
+sensitive to the selected category-order permutations than the other neural
+procedures. The best observed natural-order mean NLL nevertheless varies across
+datasets. Input-dependent cumulative gaps and conditional continuation remove
+the shared-effect restriction but retain ordinal factorizations; their small
+permutation penalties do not prove absence of useful ordinal inductive bias.
+
+Training-budget diagnostics warrant reporting both the selected checkpoint and
+the full stopping history. Frank--Hall repair warrants recording exact zero
+masses and their coincidence with observed labels. Calibration simulation means
+warrant accompanying distributions rather than binary verdicts. These are
+concrete requirements for interpreting the existing measurements, not claims of
+universal model rankings.
+
+\subsection{Limitations and further comparisons}
+
+The main limitations are the single partition per dataset, three optimization
+seeds, fixed architecture and optimizer settings, limited permutations, and
+incomplete uncertainty summaries. Tuning may change performance and order
+sensitivity. Selected epochs and crossing rates are empirical quantities under
+these procedures, not invariants across all implementations.
+
+The current baseline set is incomplete: classical ordinal support-vector and
+Gaussian-process models, as well as location-scale and unimodal neural heads,
+are absent. The newly generated partitions also prevent direct claims of
+reproducing published benchmark scores. Apparent associations between category
+count $K$ and relative performance are confounded with sample size, feature
+distribution, imbalance, and dataset source.
+
+A controlled extension should vary structural departures from proportional odds,
+sample size, category count, and imbalance in independently generated datasets.
+Real-data comparisons should use declared splitting and tuning procedures,
+paired held-out scores, and uncertainty estimates appropriate to their sampling
+units. Matching feature architectures isolates a useful design choice, but does
+not separate probability parameterization from all of its optimization and
+regularization consequences.
+
+\subsection{Run records and implementation provenance}
+
+The supplied documentation attributes the experiments to
+\texttt{benchmarks/compare.py}. Its run directory and complete manifest were not
+included with the material used for this revision; therefore the reported
+tables are retained as reported rather than presented as independently
+recomputed outputs.
+
+A reproducible run record should identify the dataset hash and label order;
+realized row indices and any training subset; head, objective, permutation, and
+seed; preprocessing; optimizer and stopping settings; selected and executed
+epochs or boosting stages; finite, infinite, failed, and cap-sensitive statuses;
+test log probabilities; and software version or source revision. Histories,
+calibration bins, and simulation settings are needed to reconstruct the
+diagnostics in this report.
+
+The GBM helpers currently retain test-row predictions rather than deployable
+fitted estimators. Their stored-prediction interface must not be interpreted as
+a reusable predictor for new covariates. Likewise, a selected boosting iteration
+does not reveal whether the fitting loop exhausted its budget; that requires the
+last executed stage and stopping reason.
+
+The accompanying methods note documents the revised CORN and ONTRAM-style
+numerical implementations. The benchmark summaries do not identify whether all
+reported fits used those revisions. A numerical code review or passing unit
+tests does not retroactively verify the provenance of an earlier run. Repeating
+the affected experiments against a recorded source revision is the appropriate
+way to connect these results to a particular implementation.
+
+\begin{thebibliography}{9}
+\small
+\bibitem{gneiting2007}
+T. Gneiting and A. E. Raftery (2007).
+\emph{Strictly proper scoring rules, prediction, and estimation}.
+Journal of the American Statistical Association, 102, 359--378.
+\href{https://sites.stat.washington.edu/raftery/Research/PDF/Gneiting2007jasa.pdf}{Author-hosted paper}.
+
+\bibitem{cao2020}
+W. Cao, V. Mirjalili, and S. Raschka (2020).
+\emph{Rank consistent ordinal regression for neural networks with application
+to age estimation}. Pattern Recognition Letters, 140, 325--331.
+\href{https://arxiv.org/abs/1901.07884}{arXiv:1901.07884}.
+
+\bibitem{shi2023}
+X. Shi, W. Cao, and S. Raschka (2023).
+\emph{Deep neural networks for rank-consistent ordinal regression based on
+conditional probabilities}. Pattern Analysis and Applications.
+\href{https://arxiv.org/abs/2111.08851}{arXiv:2111.08851}.
+
+\bibitem{kook2021}
+L. Kook, L. Herzog, T. Hothorn, O. D\"urr, and B. Sick (2021).
+\emph{Deep and interpretable regression models for ordinal outcomes}.
+\href{https://arxiv.org/abs/2010.08376v4}{arXiv:2010.08376v4}.
+
+\bibitem{frank2001}
+E. Frank and M. Hall (2001).
+\emph{A simple approach to ordinal classification}. Proceedings of ECML,
+Lecture Notes in Computer Science, 2167, 145--156.
+\href{https://researchcommons.waikato.ac.nz/bitstreams/d4decc50-dcf2-486b-9860-0c650b92b173/download}{Author-hosted paper}.
+\end{thebibliography}
+\end{document}
