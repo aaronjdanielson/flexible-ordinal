@@ -31,6 +31,14 @@ change the API).
 
 ### Added
 
+- `adjacent` head: adjacent-category logits with one shared score (proportional
+  adjacent odds), the third classical ordinal family beside the cumulative and
+  continuation-ratio models.
+- `log_concave` head: every conditional category distribution is discrete
+  log-concave, hence unimodal, with an input-dependent shape. It contains the
+  binomial family as the constant-output special case and is closed under
+  reversing the category order.
+- Both new heads are in the `benchmarks/compare.py` configurations.
 - `FitResult.stop_reason` (`"patience"` or `"max_epochs"`) and
   `FitResult.epochs_run`.
 - Top-level exports `calibration`, `score_predictions`, and `__version__`.
@@ -51,6 +59,9 @@ change the API).
   inspection and reported as such, rather than deleted and reported as missing.
 - `calibration` rejects a non-positive or non-integer `n_bins`.
 - `HEADS` and `LOSSES` are read-only mappings.
+- Weight decay now excludes every input-independent head parameter (the
+  proportional-odds cutpoint gaps, as before, and the new adjacent-category
+  intercepts). Optimization of the existing heads is unchanged.
 - The GBM Frank–Hall `history` has one entry per threshold, including an empty
   list for a threshold with no training rows on one side.
 - The minimum supported PyTorch is 2.3, the first release built against NumPy 2.

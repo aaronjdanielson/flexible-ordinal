@@ -1,8 +1,8 @@
 """Neural ordinal regression with interchangeable probability heads and losses.
 
-Four heads (proportional odds, flexible cumulative, continuation ratio, and an
-unordered softmax control) share one feature network, training loop, prediction
-interface, and set of proper scoring rules.
+Six heads (proportional odds, flexible cumulative, continuation ratio, adjacent
+category, log-concave, and an unordered softmax control) share one feature
+network, training loop, prediction interface, and set of proper scoring rules.
 """
 
 from .evaluate import calibration, evaluate, score_predictions

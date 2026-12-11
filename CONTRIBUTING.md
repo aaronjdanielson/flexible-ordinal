@@ -12,15 +12,18 @@ python -m pip install -e '.[dev,benchmark]'
 ```
 
 The `dev` extra installs pytest, ruff, and build; `benchmark` installs
-scikit-learn for the gradient-boosting baselines and their tests.
+scikit-learn for the gradient-boosting baselines and their tests. Ruff is pinned
+to the version CI uses, because its rules and formatting change between
+releases; run it as `python -m ruff` so a different `ruff` on your `PATH` is not
+picked up instead.
 
 ## Checks
 
 Run these before opening a pull request; CI runs the same checks.
 
 ```bash
-ruff check .            # lint
-ruff format --check .   # formatting (run `ruff format .` to apply)
+python -m ruff check .            # lint
+python -m ruff format --check .   # formatting (run `python -m ruff format .` to apply)
 python -m pytest        # tests
 ```
 
@@ -64,7 +67,7 @@ Package modules live in `src/flexible_ordinal/`.
 | Module | Responsibility |
 | --- | --- |
 | `model.py` | Shared feature network, scaling buffers, and selected head |
-| `heads.py` | Four probability parameterizations and normalization checks |
+| `heads.py` | Six probability parameterizations and normalization checks |
 | `losses.py` | NLL, cumulative BCE, and normalized RPS |
 | `data.py` | Numeric input validation and explicit label-to-rank mapping |
 | `train.py` | Minibatch optimization, validation history, checkpoint selection |

@@ -31,6 +31,8 @@ Pass one of these names as `head=` to `fit()`.
 | `proportional_odds` (default) | `ProportionalOddsHead` | Logistic CDF with a shared nonlinear score and global ordered cutpoints | All cumulative logits share the same covariate effect | PO |
 | `cumulative` | `FlexibleCumulativeHead` | Transformation model with an input-dependent first threshold and positive input-dependent gaps | Cumulative probabilities cannot cross | ONTRAM-style |
 | `continuation` | `ContinuationHead` | Sequence of conditional continuation probabilities | Category probabilities follow a sequential factorization | CORN-style |
+| `adjacent` | `AdjacentCategoryHead` | Adjacent-category logits with a shared nonlinear score and global intercepts | All adjacent-category log odds share the same covariate effect | — |
+| `log_concave` | `LogConcaveHead` | Category log probabilities concave in the rank, with input-dependent shape | Every conditional distribution is unimodal (log-concave) | — |
 | `softmax` | `SoftmaxHead` | Multiclass logits normalized by softmax | No explicit ordering constraint | softmax |
 
 `flexible_ordinal.HEADS` maps each name to its class.
@@ -60,8 +62,9 @@ $$
 
 This stays accurate for tiny gaps and extreme scores. The computation runs in
 float64, and the result is checked to sum to one rather than being clipped or
-renormalized. A `ProportionalOddsHead` exposes `cutpoints` (in float64) and the
-model exposes `latent_score(X)`; other heads do not define these.
+renormalized. A `ProportionalOddsHead` exposes `cutpoints` (in float64), and the
+model exposes `latent_score(X)` for this head and the adjacent-category head;
+other heads do not define these.
 
 ### Flexible cumulative (ONTRAM-style)
 
@@ -88,6 +91,64 @@ All terms are accumulated in log space, so every finite logit vector yields a
 normalized distribution without an ordering constraint. The boundaries have
 separate final weights, so a feature may act differently at every boundary.
 
+### Adjacent category
+
+The adjacent-category head models the log odds of each category against the one
+below it, with one shared score:
+
+$$
+\log\frac{p_{k+1}(x)}{p_k(x)}=\beta_k+f_\theta(x),\qquad k=1,\ldots,K-1,
+$$
+
+so that $\log p_k(x)=c_k+(k-1)f_\theta(x)-\log Z(x)$ with
+$c_k=\sum_{j<k}\beta_j$. Each category's log probability is linear in the score,
+with slope equal to its rank: the conditional distribution is an exponential
+tilt of a fixed base distribution over the ranks. A larger score therefore makes
+the outcome larger in the likelihood-ratio order, and hence stochastically
+larger, as under proportional odds; the difference is that the shared effect
+acts on adjacent-category log odds instead of cumulative ones. This completes
+the three classical ordinal families: cumulative (`proportional_odds`),
+sequential (`continuation`), and adjacent-category.
+
+$\beta_1$ is anchored at zero, because adding a constant to $f_\theta$ and to every
+$\beta_k$ leaves the distribution unchanged. The intercepts need no ordering
+constraint: any values give a valid distribution, normalized by a single
+log-sum-exp. Like the proportional-odds cutpoint gaps, the intercepts are not
+weight-decayed. With boundary-specific weights in place of the shared score the
+model would be a reparameterized softmax, so the shared score is what makes it
+an ordinal model.
+
+### Log-concave (unimodal)
+
+The log-concave head gives every input its own discrete log-concave distribution:
+the category log probabilities are concave in the rank. It predicts $K-1$ values
+per row, a first slope $s_1(x)$ and raw decrements $r_k(x)$, and builds
+
+$$
+s_k(x)=s_{k-1}(x)-\operatorname{softplus}\left(r_k(x)\right),\qquad
+w_1=0,\quad w_{k+1}=w_k+s_k,\qquad
+\log p_k(x)=w_k-\log\sum_{m}e^{w_m}.
+$$
+
+The slopes never increase, so log-concavity holds for every parameter value, and
+a log-concave sequence is unimodal: each conditional distribution has a single
+mode (or two equal adjacent ones) and decays at least geometrically on either
+side of it. The structural assumption is about shape rather than a link
+function:
+
+- It cannot represent a conditionally bimodal outcome, such as polarized ratings
+  with mass at both ends. Comparing it with the `softmax` control on validation
+  NLL tests unimodality directly.
+- The binomial distributions on the ranks are the special case with constant
+  outputs, so a binomial head is a restricted version of this one.
+- The family is closed under reversing the category order.
+- It does not nest proportional odds, whose distributions can be bimodal when
+  adjacent cutpoints are unevenly spaced, so the two heads are not ordered by
+  flexibility.
+
+It uses the same number of outputs per row as the continuation and cumulative
+heads.
+
 ### Softmax
 
 The softmax head is the unrestricted multiclass control. It uses the category
@@ -96,7 +157,7 @@ evaluation.
 
 ## Training objectives
 
-Pass one of these names as `loss=` to `fit()`. All four heads support all three
+Pass one of these names as `loss=` to `fit()`. All six heads support all three
 losses. `flexible_ordinal.LOSSES` maps each name to its function.
 
 | `loss=` | Per-observation objective |
@@ -132,9 +193,21 @@ the original papers.
   The cumulative head is an ONTRAM-style complex-intercept model that uses
   softplus gaps in place of ONTRAM's exponential gaps, and does not implement the
   paper's interpretable additive components.
+- **Adjacent-category logit models** ([Agresti, 2010](https://doi.org/10.1002/9780470594001),
+  *Analysis of Ordinal Categorical Data*). The adjacent head is the classical
+  model with parallel effects, with a neural score in place of a linear predictor.
+- **Unimodal deep ordinal models.** [Beckham and Pal (2017)](https://arxiv.org/abs/1705.05278)
+  use one-parameter binomial and Poisson outputs, which the log-concave head
+  contains (binomial) or approximates; [Cardoso, Cruz and Albuquerque (2023)](https://arxiv.org/abs/2303.04547)
+  constrain outputs to be unimodal, a weaker condition than log-concavity. The
+  log-concave head draws on the statistics of log-concave estimation
+  ([Samworth, 2018](https://doi.org/10.1214/18-STS666)).
+- **Non-proportional odds.** N3POM ([Okuno and Harada, 2023](https://arxiv.org/abs/2303.17823))
+  learns threshold-varying coefficient functions, a related way of relaxing
+  proportional odds to the cumulative head.
 
-The methods note also discusses proposed extensions (location–scale, binomial,
-and ordered-probit heads) that are not implemented.
+The methods note also discusses proposed extensions (location–scale and
+ordered-probit heads) that are not implemented.
 
 ## Custom heads and training loops
 

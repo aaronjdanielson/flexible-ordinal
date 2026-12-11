@@ -17,9 +17,8 @@ from typing import Any
 import torch
 from torch import nn
 
-# `cutpoints` and `ordered_log_probs` are re-exported for code written against
-# v0.1.0, when they lived in this module.
-from .heads import cutpoints, make_head, ordered_log_probs  # noqa: F401
+from . import heads
+from .heads import make_head
 
 
 class OrdinalModel(nn.Module):
@@ -66,7 +65,7 @@ class OrdinalModel(nn.Module):
         self.register_buffer("feature_scale", torch.ones(n_features, dtype=torch.float64))
 
     @property
-    def cutpoints(self) -> torch.Tensor:  # noqa: F811  (shadows the module re-export)
+    def cutpoints(self) -> torch.Tensor:
         """Global cutpoints; only heads that define them have this property."""
         return self.head.cutpoints
 
@@ -103,7 +102,13 @@ class OrdinalModel(nn.Module):
         """Return (rows, K) normalized category log probabilities.
 
         The proportional-odds and softmax heads return the parameter dtype; the
-        continuation and cumulative heads return float64, because they accumulate
-        log probabilities along a path. `torch.nn.functional.nll_loss` accepts both.
+        other heads return float64, because they accumulate log probabilities
+        along the category ranks. `torch.nn.functional.nll_loss` accepts both.
         """
         return self.head(self.shared_features(X))
+
+
+# Re-exported for code written against v0.1.0, when these lived in this module.
+# Bound after the class so the module names never shadow `OrdinalModel.cutpoints`.
+cutpoints = heads.cutpoints
+ordered_log_probs = heads.ordered_log_probs

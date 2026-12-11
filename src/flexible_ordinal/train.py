@@ -100,8 +100,9 @@ def fit(
     classes : sequence of str or int
         All categories, listed from lowest to highest. Only their order is used,
         never their numeric spacing.
-    head : {"proportional_odds", "cumulative", "continuation", "softmax"}
-        Probability model; see `HEADS`.
+    head : str, default "proportional_odds"
+        Probability model: "proportional_odds", "cumulative", "continuation",
+        "adjacent", "log_concave", or "softmax"; see `HEADS`.
     loss : {"nll", "cumulative_bce", "rps"}
         Training objective; see `LOSSES`.
     head_options : mapping, optional
@@ -115,8 +116,9 @@ def fit(
     learning_rate : float, default 1e-3
         Adam step size.
     weight_decay : float, default 1e-4
-        Adam weight decay on the network weights, excluding the
-        proportional-odds head's global cutpoint gaps.
+        Adam weight decay on the network weights, excluding input-independent
+        head parameters (proportional-odds cutpoint gaps, adjacent-category
+        intercepts).
     patience : int, default 20
         Stop after this many consecutive epochs without a validation-NLL
         improvement larger than `min_delta`.
@@ -254,16 +256,19 @@ def fit(
 
 
 def _parameter_groups(model: OrdinalModel, weight_decay: float) -> list[dict]:
-    """Adam groups: weight decay on the network, never on the cutpoint gaps.
+    """Adam groups: weight decay on the network, never on a head's global parameters.
 
-    Heads without global gaps simply contribute an empty undecayed group.
+    A head's own parameters, as opposed to those of its layers, do not depend on
+    the input: the proportional-odds cutpoint gaps and the adjacent-category
+    intercepts. Decaying them would shrink the fitted distribution toward evenly
+    spaced cutpoints or equal adjacent odds, a prior on the outcome distribution
+    rather than a penalty on network complexity. Heads without such parameters
+    contribute an empty undecayed group.
     """
-    gap_params = [
-        parameter for name, parameter in model.named_parameters() if name.endswith("raw_gaps")
-    ]
-    gap_ids = {id(parameter) for parameter in gap_params}
-    decayed = [parameter for parameter in model.parameters() if id(parameter) not in gap_ids]
+    global_params = list(model.head.parameters(recurse=False))
+    global_ids = {id(parameter) for parameter in global_params}
+    decayed = [parameter for parameter in model.parameters() if id(parameter) not in global_ids]
     return [
         {"params": decayed, "weight_decay": weight_decay},
-        {"params": gap_params, "weight_decay": 0.0},
+        {"params": global_params, "weight_decay": 0.0},
     ]

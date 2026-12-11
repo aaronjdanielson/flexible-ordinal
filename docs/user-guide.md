@@ -111,8 +111,10 @@ convergence. These fits are not MCMC chains and have no burn-in period.
 ## Optimizer and regularization
 
 The optimizer is Adam. Weight decay applies to the network parameters, excluding
-the proportional-odds head's global raw-gap parameters. The cumulative head's
-gap-generating network weights are penalized. Equal numerical weight decay
+a head's input-independent parameters: the proportional-odds cutpoint gaps and
+the adjacent-category intercepts. Decaying those would shrink the fitted
+distribution toward evenly spaced cutpoints or equal adjacent odds. The
+cumulative head's gap-generating network weights are penalized. Equal numerical weight decay
 therefore need not induce equivalent regularization across heads or loss scales.
 
 ## Prediction
@@ -202,5 +204,4 @@ print(predictor.predict_proba(X[:3].numpy()))
 A freshly constructed `OrdinalModel` applies identity scaling; `fit()` is what
 sets its `feature_mean` and `feature_scale` buffers from the training rows.
 The `proportional_odds` and `softmax` heads return log probabilities in the
-parameter dtype (float32 by default), while `continuation` and `cumulative`
-return float64.
+parameter dtype (float32 by default), while the other heads return float64.

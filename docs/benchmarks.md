@@ -9,17 +9,17 @@ interpretation, are in the results report
 
 ## Comparing heads on one dataset
 
-This loop uses one split, category order, and training configuration for all four
-neural heads. It calls the public API directly.
+This loop uses one split, category order, and training configuration for every
+neural head. It calls the public API directly.
 
 ```python
-from flexible_ordinal import evaluate, fit
+from flexible_ordinal import HEADS, evaluate, fit
 from flexible_ordinal.datasets import fetch, stratified_split
 
 data = fetch("esl")
 train, valid, test = stratified_split(data.y, data.classes, seed=0)
 
-for head in ("proportional_odds", "cumulative", "continuation", "softmax"):
+for head in sorted(HEADS):
     result = fit(
         data.X[train], data.y[train], data.X[valid], data.y[valid],
         classes=data.classes,
@@ -67,9 +67,10 @@ python benchmarks/compare.py --datasets esl --seeds 0 1 2 --output results/esl
 | `--models` | all | Subset of configurations as `head/loss`, e.g. `proportional_odds/nll` |
 | `--output` | `artifacts/comparison` | Output directory; existing dataset directories are never overwritten |
 
-The runner fits six neural configurations (proportional odds with each of the
-three losses; softmax, continuation, and cumulative with NLL) and two
-gradient-boosting baselines. Every configuration on a given dataset and split
+The runner fits eight neural configurations (proportional odds with each of the
+three losses; softmax, continuation, cumulative, adjacent, and log-concave with
+NLL) and two gradient-boosting baselines. The adjacent and log-concave heads
+were added after the reported benchmark and are not in its tables. Every configuration on a given dataset and split
 seed sees identical training, validation, and test rows. Epoch budgets are set
 per dataset, and a fit that ends on the epoch cap rather than by early stopping
 is flagged as budget-limited: comparing it against a converged fit measures the

@@ -40,10 +40,10 @@ restrictions on the conditional distribution from choices of training loss.
 The reference model is a nonlinear proportional-odds model with global
 cutpoints and exact categorical likelihood. Comparators include CORAL-style
 cumulative losses, separate threshold networks, CORN, flexible transformation
-models, location-scale models, unimodal outputs, and softmax models with ordinal
-scores, together with multiclass and cumulative-binary gradient-boosted baselines.
+models, adjacent-category models, location-scale models, unimodal and
+log-concave outputs, and softmax models with ordinal scores, together with multiclass and cumulative-binary gradient-boosted baselines.
 We give numerical identities, identification constraints, and the exact mapping
-to the \texttt{flexible-ordinal} Python implementation. Four neural heads and three common losses
+to the \texttt{flexible-ordinal} Python implementation. Six neural heads and three common losses
 are implemented; remaining extensions are marked as proposals. We document
 prototype GBM behavior separately. This document makes no comparative empirical
 performance claims; findings from the resulting experiments are reported in the
@@ -301,6 +301,39 @@ representable by $r_k=q_k/q_{k-1}$. Smaller conditional subsets and the chosen
 direction affect estimation. This is a probability factorization, not evidence
 that the physical outcome arises through sequential decisions.
 
+\subsection{Adjacent-category logits: the third classical family}
+\label{sec:adjacent}
+Cumulative models act on $\Prb(Y\le k)$ and continuation models on
+$\Prb(Y>k\mid Y\ge k)$. The third classical ordinal family \cite{agresti2010}
+acts on neighboring categories. With one shared score, the implemented
+\texttt{adjacent} head is
+\begin{equation}
+ \log\frac{p_{i,k+1}}{p_{ik}}=\beta_k+f_\theta(x_i),\qquad k=1,\ldots,K-1,
+ \label{eq:adjacent}
+\end{equation}
+so that, with $c_k=\sum_{j<k}\beta_j$,
+\begin{equation}
+ \log p_{ik}=c_k+(k-1)f_\theta(x_i)-\log\sum_{m=1}^{K}\exp\{c_m+(m-1)f_\theta(x_i)\}.
+\end{equation}
+Each category's log probability is linear in the score with slope equal to its
+rank, so the conditional distribution is an exponential tilt of the fixed base
+distribution $\exp(c_k)$ over ranks. For $f_\theta(x)>f_\theta(x')$ the ratio
+$p_k(x)/p_k(x')$ increases in $k$: the outcome is larger in the likelihood-ratio
+order and therefore stochastically larger, as under PO, although the shared
+effect now acts on adjacent rather than cumulative log odds. The two models
+coincide only for $K=2$.
+
+Adding a constant to $f_\theta$ and subtracting it from every $\beta_k$ leaves
+\eqref{eq:adjacent} unchanged, so the implementation anchors $\beta_1=0$ and
+keeps the bias of the score layer. The intercepts need no ordering constraint:
+any real values define a valid distribution, normalized by one log-sum-exp
+computed as a log-softmax (subtracting the maximum before adding the logarithm of
+the sum, so that tied large weights keep their shares). Like the PO cutpoint
+gaps, the intercepts are excluded from weight decay. With boundary-specific
+functions $f_{\theta,k}$ in place of the shared score, \eqref{eq:adjacent} is a
+linear reparameterization of the softmax \eqref{eq:softmax} and imposes nothing;
+the shared score is the ordinal restriction.
+
 \subsection{Flexible transformation models: input-dependent gaps}
 Ordinal neural transformation models \cite{kook2021} write a conditional CDF as
 a fixed link applied to an ordered transformation. For the logistic link,
@@ -425,6 +458,47 @@ Our model gives
 For small $\delta$, the middle category has much less mass than either tail,
 despite the unimodal logistic latent density. Unimodality of category
 probabilities is an additional modeling decision, not a consequence of ordering.
+
+\subsection{Log-concave outputs: unimodality with input-dependent shape}
+\label{sec:logconcave}
+The binomial head has one parameter per row, and unimodality alone is a weak,
+non-smooth restriction. The implemented \texttt{log\_concave} head sits between
+them: it requires each conditional distribution to be discrete log-concave,
+\begin{equation}
+ \log p_{ik}\ \ge\ \tfrac12\left(\log p_{i,k-1}+\log p_{i,k+1}\right),
+ \qquad k=2,\ldots,K-1,
+ \label{eq:logconcave}
+\end{equation}
+and lets its shape vary with $x_i$. The head predicts $K-1$ values per row, a
+first slope $s_{i1}$ and raw decrements $r_{ik}$, and sets
+\begin{equation}
+ s_{ik}=s_{i,k-1}-\spplus(r_{ik}),\qquad
+ w_{i1}=0,\quad w_{i,k+1}=w_{ik}+s_{ik},\qquad
+ \log p_{ik}=w_{ik}-\log\sum_{m=1}^{K}e^{w_{im}}.
+\end{equation}
+The slopes never increase, so \eqref{eq:logconcave} holds for every parameter
+value, and the slopes are formed as $s_{i1}$ minus a running sum of nonnegative
+terms, which keeps them non-increasing under rounding as well. A log-concave
+sequence is unimodal, with a single mode or two equal adjacent modes and at
+least geometric decay on either side; log-concavity is the discrete analogue of
+the shape constraint studied in log-concave density estimation
+\cite{samworth2018}. It is stronger than the unimodality imposed by architectures
+such as \cite{cardoso2023}.
+
+Three properties locate the head among the others. First, the binomial
+distribution \eqref{eq:binomial} is log-concave, and it is the special case with
+$s_{i1}=\log(K-1)+\logit\pi_i$ and constant decrements
+$\log\{(K-k+1)k/((k-1)(K-k))\}$ for $k=2,\ldots,K-1$; the binomial head is
+therefore a restriction of this one. Second, the family is closed under
+reversing the category order, so a reversed-order control changes the
+parameterization but not the set of representable distributions. Third, it does not
+nest PO: in the $K=3$ example above, $p_2<p_1=p_3$ for small $\delta$, which
+violates \eqref{eq:logconcave}. Neither head contains the other, so a comparison
+between them is informative in both directions, and a comparison against
+softmax tests unimodality directly. The head cannot represent conditionally
+bimodal outcomes, such as polarized ratings; that is the assumption under test.
+It uses the same number of outputs per row as the continuation and flexible
+cumulative heads.
 
 \subsection{Softmax with an ordinal loss}
 An unrestricted neural categorical head is
@@ -554,8 +628,10 @@ CORAL-style variant & Same PO head, hard-ordered cutpoints & Cumulative BCE \\
 Separate thresholds & Separate cumulative logits; possible crossings & Cumulative BCE \\
 CORN-style head & Conditional continuation factorization & Categorical NLL \\
 Flexible cumulative head & Input-dependent ordered transformation & Categorical NLL \\
+Adjacent-category head & Scalar score on adjacent log odds; free intercepts & Categorical NLL \\
+Log-concave head & Unimodal, input-dependent log-concave shape & Categorical NLL \\
 Location-scale (proposed) & Two shared functions; global cutpoints & Categorical NLL \\
-Binomial (proposed) & Unimodal parametric probability shape & Categorical NLL \\
+Binomial (special case) & Unimodal parametric shape; restriction of log-concave & Categorical NLL \\
 Softmax head & Unrestricted category logits & NLL, cumulative BCE, or RPS \\
 Multiclass GBM (prototype) & Boosted class scores & Multiclass log loss \\
 Frank--Hall GBM (prototype) & Separate cumulative classifiers; explicit repair & Binary losses; separate threshold selection \\
@@ -569,7 +645,8 @@ that produce valid category probabilities enter the common prediction API.}
 With unrestricted functions, a valid cumulative head, a continuation head, and
 softmax all describe the interior of the same categorical simplex. Finite
 networks can nevertheless differ in approximation, regularization, and
-optimization. PO and binomial heads impose stronger restrictions. Ordered
+optimization. PO, adjacent-category, log-concave, and binomial heads impose
+stronger restrictions. Ordered
 labels alone do not imply that a strong restriction is appropriate.
 
 \section{Evaluation of useful ordinal structure}
@@ -672,6 +749,13 @@ log probabilities, with one training loop.
  the conditional-subset loss and gradients, arbitrary positive probability
  reconstruction, binary reductions, PO nesting, extreme-value arithmetic,
  all three training objectives, and save/load prediction recovery.
+ \item \textbf{Implemented restricted heads.} The names \texttt{adjacent} and
+ \texttt{log\_concave} select the heads of Sections~\ref{sec:adjacent} and
+ \ref{sec:logconcave}. Focused checks verify the adjacent log-odds identity and
+ stochastic ordering in the score, log-concavity and unimodality at extreme
+ parameter values, exact reconstruction of strictly log-concave distributions,
+ the binomial special case, closure under reversal, and save/load recovery.
+ Neither head was part of the reported benchmark.
  \item \textbf{GBM baselines.} Document multiclass and Frank--Hall fits as
  separate backends. They now predict new rows and validate their labels and
  settings; serialization and the repair/selection policy remain open before
@@ -682,8 +766,9 @@ log probabilities, with one training loop.
  Save seeds, splits, configurations, complete histories, predictions, and
  method-specific budget flags. Best epoch and total epochs run are different
  quantities; early stopping does not prove numerical or statistical convergence.
- \item \textbf{Proposed heads.} Identified location--scale, binomial, and
- ordered-probit variants remain extensions. Bayesian inference and group
+ \item \textbf{Proposed heads.} Identified location--scale and ordered-probit
+ variants remain extensions; a binomial head is available as the
+ constant-output restriction of the log-concave head. Bayesian inference and group
  dependence require additional modeling beyond a new output head.
 \end{enumerate}
 
@@ -731,6 +816,22 @@ C. Beckham and C. Pal (2017).
 \emph{Unimodal probability distributions for deep ordinal classification}.
 Proceedings of ICML, PMLR 70.
 \href{https://proceedings.mlr.press/v70/beckham17a.html}{Paper and supplement}.
+
+\bibitem{agresti2010}
+A. Agresti (2010).
+\emph{Analysis of Ordinal Categorical Data}, 2nd edition. Wiley.
+\href{https://doi.org/10.1002/9780470594001}{doi:10.1002/9780470594001}.
+
+\bibitem{cardoso2023}
+J. S. Cardoso, R. Cruz, and T. Albuquerque (2023).
+\emph{Unimodal distributions for ordinal regression}.
+\href{https://arxiv.org/abs/2303.04547}{arXiv:2303.04547}.
+
+\bibitem{samworth2018}
+R. J. Samworth (2018).
+\emph{Recent progress in log-concave density estimation}.
+Statistical Science, 33(4), 493--509.
+\href{https://doi.org/10.1214/18-STS666}{doi:10.1214/18-STS666}.
 
 \bibitem{hou2017}
 L. Hou, C.-P. Yu, and D. Samaras (2017).

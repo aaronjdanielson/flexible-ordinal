@@ -41,7 +41,8 @@ dependencies = ["numpy>=1.24", "torch>=2.3"]
 [project.optional-dependencies]
 # Gradient-boosted competitors in flexible_ordinal.gbm; the core stays numpy+torch.
 benchmark = ["scikit-learn>=1.3"]
-dev = ["pytest>=8", "ruff>=0.6", "build>=1.2"]
+# ruff is pinned so local checks match CI (.github/workflows/ci.yml); bump both together.
+dev = ["pytest>=8", "ruff==0.17.7", "build>=1.2"]
 
 [project.urls]
 Homepage = "https://github.com/aaronjdanielson/flexible-ordinal"
@@ -67,6 +68,8 @@ xfail_strict = true
 
 [tool.ruff]
 line-length = 100
+# Code blocks in the docs are laid out for reading; ruff >= 0.17 would reflow them.
+extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = [

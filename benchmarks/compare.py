@@ -41,6 +41,10 @@ CONFIGURATIONS = [
     # ONTRAM: ordered thresholds that vary with the features (relaxes proportional
     # odds while keeping a valid CDF).
     ("cumulative", "nll"),
+    # Adjacent-category logits with one shared score: the third classical family.
+    ("adjacent", "nll"),
+    # Log-concave, hence unimodal, category distributions for every input.
+    ("log_concave", "nll"),
     # Gradient-boosted competitors on the same splits and metrics. "ordinal" is
     # the Frank-Hall decomposition into K-1 binary classifiers, which is
     # order-dependent; "multiclass" is a plain classifier and is order-invariant.

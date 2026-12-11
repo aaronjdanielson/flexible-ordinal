@@ -5,7 +5,7 @@
 | Page | Contents |
 | --- | --- |
 | [User guide](user-guide.md) | Input requirements, `fit()` arguments, training history, prediction, saving and loading, custom training loops |
-| [Models and training objectives](models.md) | The four probability heads, the three losses, identification, and relation to CORAL, CORN, and ONTRAM |
+| [Models and training objectives](models.md) | The six probability heads, the three losses, identification, and relation to published methods |
 | [Evaluation and calibration](evaluation.md) | Predictive scores, scoring saved predictions, and reliability tables |
 | [Benchmark datasets](datasets.md) | Downloading and verifying the seven benchmarks, and stratified splitting |
 | [Benchmarks and baselines](benchmarks.md) | Comparing heads, the comparison runner, category-order controls, and gradient-boosting baselines |

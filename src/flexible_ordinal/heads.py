@@ -243,12 +243,139 @@ class FlexibleCumulativeHead(nn.Module):
         return transformation_log_probs(out[:, 0], out[:, 1:])
 
 
+def _normalize_log_weights(w, head, validate):
+    """log p = w - logsumexp(w), with the package's nonfinite and normalization checks.
+
+    `log_softmax` subtracts the maximum before adding log(sum(exp(w - max))).
+    Computing w - logsumexp(w) instead adds that small term to the maximum first,
+    where it is lost once |w| is large: two tied weights of 1e30 would then each
+    receive probability one.
+    """
+    log_p = F.log_softmax(w, dim=1)
+    if validate:
+        if not torch.isfinite(log_p).all():
+            raise FloatingPointError(f"{head} head produced nonfinite log probabilities.")
+        assert_normalized(log_p)
+    return log_p
+
+
+def adjacent_log_probs(eta, validate=True):
+    """Return (rows, K) log probabilities from K-1 adjacent-category logits.
+
+    Column k-1 of `eta` holds log[P(Y = k+1) / P(Y = k)] for k = 1, ..., K-1, so
+
+        log P(Y = k) = sum_{j<k} eta_j - log sum_m exp(sum_{j<m} eta_j).
+
+    Every finite logit vector defines a valid distribution: normalization is a
+    single log-sum-exp, and no ordering constraint has to be maintained.
+    Accumulation and returned log probabilities use float64.
+    """
+    eta = eta.to(torch.float64)
+    w = torch.cat([eta.new_zeros(len(eta), 1), eta.cumsum(dim=1)], dim=1)
+    return _normalize_log_weights(w, "Adjacent-category", validate)
+
+
+class AdjacentCategoryHead(nn.Module):
+    """Adjacent-category logits with one shared score: proportional adjacent odds.
+
+        log[P(Y = k+1 | x) / P(Y = k | x)] = beta_k + f(x),    k = 1, ..., K-1,
+
+    so log P(Y = k | x) = c_k + (k - 1) f(x) - log Z(x), with c_k = sum_{j<k} beta_j.
+    Each category's log probability is linear in the shared score with slope
+    equal to its rank: the conditional distribution is an exponential tilt of a
+    fixed base distribution over ranks. Raising f(x) shifts it upward in the
+    likelihood-ratio order, and hence stochastically, as under proportional
+    odds; the shared effect acts on adjacent-category rather than cumulative
+    log odds. This is the third classical ordinal family, beside the
+    cumulative and the sequential (continuation-ratio) models.
+
+    beta_1 is anchored at zero, because adding a constant to f(x) and to every
+    beta_k leaves the distribution unchanged. The intercepts need no ordering
+    constraint. With boundary-specific weights in place of the shared score the
+    model would be a reparameterized softmax: the shared score is what makes it
+    a distinct, ordinal model.
+    """
+
+    name = "adjacent"
+
+    def __init__(self, in_features, n_classes):
+        super().__init__()
+        self.n_classes = n_classes
+        self.score = nn.Linear(in_features, 1)
+        self.intercepts = nn.Parameter(torch.zeros(n_classes - 2))
+
+    def latent_score(self, features):
+        return self.score(features).squeeze(-1)
+
+    def forward(self, features):
+        score = self.latent_score(features).to(torch.float64)
+        beta = torch.cat([self.intercepts.new_zeros(1), self.intercepts]).to(torch.float64)
+        return adjacent_log_probs(beta[None, :] + score[:, None])
+
+
+def log_concave_log_probs(first_slope, raw_decrements, validate=True):
+    """Return (rows, K) log probabilities that are concave in the category rank.
+
+    With log weights w_1 = 0 and w_{k+1} = w_k + s_k, the slopes
+
+        s_1 = first_slope,    s_k = s_{k-1} - softplus(raw_decrements[k-1]),
+
+    never increase, so w is concave in k and log p = w - logsumexp(w) is a
+    discrete log-concave distribution for every parameter value. A log-concave
+    sequence is unimodal, so the distribution has a single mode (or two equal
+    adjacent ones) and decays at least geometrically on either side of it.
+
+    The slopes are formed as first_slope minus a running sum of nonnegative
+    terms, which keeps them non-increasing under floating-point rounding too.
+    Accumulation and returned log probabilities use float64.
+    """
+    first = first_slope.to(torch.float64)[:, None]
+    decrements = F.softplus(raw_decrements.to(torch.float64)).cumsum(dim=1)
+    slopes = torch.cat([first, first - decrements], dim=1)
+    w = torch.cat([slopes.new_zeros(len(slopes), 1), slopes.cumsum(dim=1)], dim=1)
+    return _normalize_log_weights(w, "Log-concave", validate)
+
+
+class LogConcaveHead(nn.Module):
+    """A unimodal head: each input gets a discrete log-concave category distribution.
+
+    Category log probabilities are concave in the rank for every input and every
+    parameter value, so each conditional distribution has a single mode and
+    tails that decay at least geometrically. The K-1 outputs per row are the
+    first log-probability slope (free) and K-2 raw decrements whose softplus is
+    subtracted from successive slopes -- the same output count as the
+    continuation and cumulative heads.
+
+    The structural assumption is shape, not a link function: the head cannot
+    represent a conditionally bimodal outcome, such as polarized ratings, so a
+    comparison with the softmax control tests unimodality directly. The family
+    is closed under reversing the category order, and it contains the binomial
+    distributions on the ranks (constant decrements), the unimodal family used
+    by Beckham and Pal. It does not nest proportional odds, whose distributions
+    can be bimodal when adjacent cutpoints are unevenly spaced.
+    """
+
+    name = "log_concave"
+
+    def __init__(self, in_features, n_classes):
+        super().__init__()
+        self.n_classes = n_classes
+        # column 0 is the first slope; the rest are raw decrements.
+        self.transform = nn.Linear(in_features, n_classes - 1)
+
+    def forward(self, features):
+        out = self.transform(features)
+        return log_concave_log_probs(out[:, 0], out[:, 1:])
+
+
 HEADS: Mapping[str, type[nn.Module]] = MappingProxyType(
     {
         ProportionalOddsHead.name: ProportionalOddsHead,
         SoftmaxHead.name: SoftmaxHead,
         ContinuationHead.name: ContinuationHead,
         FlexibleCumulativeHead.name: FlexibleCumulativeHead,
+        AdjacentCategoryHead.name: AdjacentCategoryHead,
+        LogConcaveHead.name: LogConcaveHead,
     }
 )
 """Head classes by name. Read-only: an explicit switch, not a plugin registry."""
