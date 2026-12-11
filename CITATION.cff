@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata below."
+type: software
+title: "flexible-ordinal: Neural ordinal regression with interchangeable probability heads and losses"
+version: 0.2.0
+authors:
+  - family-names: Danielson
+    given-names: Aaron
+license: MIT
+repository-code: "https://github.com/aaronjdanielson/flexible-ordinal"
+url: "https://github.com/aaronjdanielson/flexible-ordinal"
+abstract: >-
+  flexible-ordinal is a PyTorch package for neural ordinal regression. Four
+  probability heads (proportional odds, an ONTRAM-style flexible cumulative
+  model, a CORN-style continuation model, and a softmax control) share one
+  feature network, training loop, prediction interface, and set of evaluation
+  metrics, and can each be trained with categorical negative log-likelihood,
+  cumulative binary cross-entropy, or the ranked probability score. The package
+  also provides calibration diagnostics, checksum-verified benchmark datasets,
+  and gradient-boosting baselines.
+keywords:
+  - ordinal regression
+  - proportional odds
+  - deep learning
+  - PyTorch
+  - probabilistic prediction
+  - calibration
+  - tabular data

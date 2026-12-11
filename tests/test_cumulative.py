@@ -6,14 +6,18 @@ import torch
 
 from flexible_ordinal import HEADS, OrdinalModel, Predictor, fit, load, save
 from flexible_ordinal.heads import (
-    cutpoints, ordered_log_probs, transformation_log_probs,
+    cutpoints,
+    ordered_log_probs,
+    transformation_log_probs,
 )
 
 
 def _params(rows, n_classes, scale=1.0, seed=0):
     g = torch.Generator().manual_seed(seed)
-    return (torch.randn(rows, generator=g, dtype=torch.float64) * scale,
-            torch.randn(rows, n_classes - 2, generator=g, dtype=torch.float64) * scale)
+    return (
+        torch.randn(rows, generator=g, dtype=torch.float64) * scale,
+        torch.randn(rows, n_classes - 2, generator=g, dtype=torch.float64) * scale,
+    )
 
 
 @pytest.mark.parametrize("n_classes", [2, 3, 5, 9])
@@ -36,16 +40,18 @@ def test_thresholds_never_cross(scale):
     stays correct (see the normalization test).
     """
     first, gaps = _params(200, 7, scale, seed=1)
-    h = torch.cat([first[:, None],
-                   first[:, None] + torch.nn.functional.softplus(gaps).cumsum(1)], 1)
+    h = torch.cat(
+        [first[:, None], first[:, None] + torch.nn.functional.softplus(gaps).cumsum(1)], 1
+    )
     assert (h.diff(dim=1) >= 0).all()
     assert (torch.sigmoid(h).diff(dim=1) >= 0).all()
 
 
 def test_thresholds_are_strictly_ordered_at_realistic_scale():
     first, gaps = _params(200, 7, scale=1.0, seed=1)
-    h = torch.cat([first[:, None],
-                   first[:, None] + torch.nn.functional.softplus(gaps).cumsum(1)], 1)
+    h = torch.cat(
+        [first[:, None], first[:, None] + torch.nn.functional.softplus(gaps).cumsum(1)], 1
+    )
     assert (h.diff(dim=1) > 0).all()
 
 
@@ -88,7 +94,7 @@ def test_it_reconstructs_an_arbitrary_strictly_positive_distribution():
     cdf = target.cumsum(1)[:, :-1]
     h = torch.logit(cdf)
     first = h[:, 0]
-    gaps = torch.log(torch.expm1(h.diff(dim=1)))          # inverse softplus
+    gaps = torch.log(torch.expm1(h.diff(dim=1)))  # inverse softplus
     torch.testing.assert_close(transformation_log_probs(first, gaps).exp(), target)
 
 
@@ -135,7 +141,7 @@ def test_normalization_holds_for_same_magnitude_parameters(magnitude):
     g = torch.Generator().manual_seed(0)
     first = torch.randn(32, generator=g, dtype=torch.float64) * magnitude
     gaps = torch.randn(32, 3, generator=g, dtype=torch.float64) * magnitude
-    log_p = transformation_log_probs(first, gaps)          # validate=True must pass
+    log_p = transformation_log_probs(first, gaps)  # validate=True must pass
     torch.testing.assert_close(log_p.exp().sum(1), torch.ones(32, dtype=torch.float64))
 
 
@@ -158,9 +164,19 @@ def test_fit_trains_the_cumulative_head_with_every_loss(loss_name):
     rng = np.random.default_rng(4)
     X = rng.normal(size=(150, 3))
     y = np.asarray([1, 2, 3, 4])[rng.integers(0, 4, 150)]
-    result = fit(X[:100], y[:100], X[100:], y[100:], classes=[1, 2, 3, 4],
-                 head="cumulative", loss=loss_name, hidden_dims=(6,),
-                 epochs=4, patience=4, seed=0)
+    result = fit(
+        X[:100],
+        y[:100],
+        X[100:],
+        y[100:],
+        classes=[1, 2, 3, 4],
+        head="cumulative",
+        loss=loss_name,
+        hidden_dims=(6,),
+        epochs=4,
+        patience=4,
+        seed=0,
+    )
     assert result.head == "cumulative"
     p = result.predictor.predict_proba(X)
     assert np.isfinite(p).all() and (p >= 0).all()
@@ -169,8 +185,7 @@ def test_fit_trains_the_cumulative_head_with_every_loss(loss_name):
 
 def test_checkpoint_round_trips_the_cumulative_head(tmp_path):
     torch.manual_seed(0)
-    predictor = Predictor(OrdinalModel(3, 5, hidden_dims=(4,), head="cumulative"),
-                          (1, 2, 3, 4, 5))
+    predictor = Predictor(OrdinalModel(3, 5, hidden_dims=(4,), head="cumulative"), (1, 2, 3, 4, 5))
     X = np.random.default_rng(5).normal(size=(8, 3))
     expected = predictor.predict_log_proba(X)
     save(predictor, tmp_path / "f.pt")

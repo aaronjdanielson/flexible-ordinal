@@ -28,8 +28,8 @@
 \newcommand{\ECE}{\operatorname{ECE}}
 \title{Neural Ordinal Regression\\[0.3em]
 \large Models, Experimental Design, and Benchmark Results}
-\author{}
-\date{Revised September 8, 2026}
+\author{Aaron Danielson}
+\date{Revised December 10, 2026}
 
 \begin{document}
 \maketitle
@@ -48,9 +48,9 @@ predictive advantage over multiclass classification. Additional diagnostics
 identify substantial differences in selected training epochs and zero-probability
 events after Frank--Hall monotonicity repair. Calibration simulation means are
 reported as reference values, without an unsupported declaration of calibration
-or miscalibration. The numerical results are retained from the supplied reports;
-this revision clarifies their mathematical definitions, provenance, and limits
-rather than presenting a new benchmark run.
+or miscalibration. The numerical results are reproduced from the original
+benchmark summaries; this revision clarifies their mathematical definitions,
+provenance, and limits rather than presenting a new benchmark run.
 \end{abstract}
 
 \section{Study Objectives and Scope}
@@ -268,7 +268,7 @@ provides the implementation details.
 
 \subsection{Datasets and partitions}
 
-Table~\ref{tab:data} records the versions represented in the supplied reports.
+Table~\ref{tab:data} records the versions represented in the original benchmark summaries.
 Class labels are explicitly declared: in particular, LEV uses $0$--$4$ and SWD
 uses $2$--$5$. The loader checks source-file hashes, parsed dimensions, and label
 sets. Wine Quality comes from UCI; the four small evaluation datasets use the
@@ -301,6 +301,18 @@ every category reaches training. Natural class frequencies are retained rather
 than balanced by resampling. These are newly constructed partitions, so scores
 are not directly interchangeable with published results on other partitions.
 The separate balanced Fireman partition is not used in these tables.
+
+\paragraph{Partitions in later package versions.}
+After version 0.2.0, the splitter was corrected so that a category with at
+least as many rows as there are splits contributes at least one row to every
+split; in version 0.2.0 a category with three to six rows could receive no
+validation rows. The random stream is unchanged and only the rows of such
+categories move. Two benchmark partitions are affected: ESL category 9 (4 rows)
+changes from 2/0/2 to 2/1/1 training/validation/test rows, and white-wine
+category 9 (5 rows) from 3/0/2 to 3/1/1, so their test sets have 98 and 979
+rows rather than the 99 and 980 in Table~\ref{tab:data}. The ESL and white-wine
+results in this report reflect the version 0.2.0 partitions and are not exactly
+reproducible with later versions. The other five partitions are unchanged.
 
 The same row partitions are reused across methods and orders. Neural feature
 means and standard deviations are fitted on training rows only. Validation data
@@ -341,7 +353,7 @@ final repaired distribution. The neural and boosting selection rules therefore
 differ, even when their validation rows are identical.
 
 A cap-sensitive fit must be flagged before interpreting a performance contrast.
-The supplied benchmark notes identify a budget-limited Fireman PO/RPS fit;
+The original benchmark notes identify a budget-limited Fireman PO/RPS fit;
 its reported aggregate is marked in Table~\ref{tab:loss}. The available summaries
 do not support a blanket assertion that every capped run was excluded.
 
@@ -459,7 +471,7 @@ on five of seven datasets; the ONTRAM-minus-PO differences range from $-0.0522$
 on SWD to $+0.0602$ on ESL. This is evidence about these configured models and
 splits, not proof that unrestricted gaps generally outperform global cutpoints.
 
-The supplied summary also reports seed-cell win counts of PO 7, ONTRAM 6,
+The original summary also reports seed-cell win counts of PO 7, ONTRAM 6,
 GBM-MC 6, CORN 1, softmax 1, and GBM-FH 0 across 21 dataset/seed cells.
 Those cells are not 21 independent dataset replications and do not establish a
 population ranking.
@@ -516,8 +528,8 @@ This pointwise representational property does not imply equivalence of finite
 networks, regularization, optimization, or sample efficiency.
 
 Softmax is closed under output relabeling as a model family; independently
-trained finite runs need not give identical predictions. For the supplied
-GBM-MC implementation, changing the declared class order leaves the original
+trained finite runs need not give identical predictions. For the GBM-MC
+implementation, changing the declared class order leaves the encoding of the
 training labels unchanged and changes only the output-column mapping. Restoring
 that mapping explains the exact zero entries here. Determinism alone would not
 prove permutation invariance for an arbitrary relabeling implementation.
@@ -547,7 +559,7 @@ Fireman    & 1.2896 & 1.2890 & $1.3019^{\dagger}$\\
 \smallskip
 \begin{minipage}{0.95\linewidth}
 \footnotesize
-$^\dagger$The supplied benchmark notes flag a Fireman PO/RPS fit as
+$^\dagger$The original benchmark notes flag a Fireman PO/RPS fit as
 budget-limited. Its reported aggregate is retained for traceability and should
 not enter a comparison restricted to completed, non-cap-sensitive fits until
 the run-level eligibility is resolved.
@@ -649,7 +661,7 @@ For raw estimates $q_{ik}$, the row-level crossing rate is
 \widehat c=\frac1{n_{\mathrm{test}}}
 \sum_i \ind\{\exists k\in\{1,\ldots,K-2\}:q_{i,k+1}>q_{ik}\}.
 \end{equation}
-The supplied implementation uses a strict inequality; crossing magnitudes and a
+The implementation uses a strict inequality; crossing magnitudes and a
 numerical tolerance should also be recorded for interpretation.
 
 A rise in the raw survival curve creates a negative probability under raw
@@ -676,7 +688,7 @@ p_k^{(\epsilon)}=(1-\epsilon)\widetilde p_k+\epsilon/K,
 \end{equation}
 would guarantee $p_k^{(\epsilon)}\geq\epsilon/K$ and finite NLL. It defines a
 different predictive procedure, whose mixing parameter must be declared or
-selected using validation data. The supplied tables use no such mixing.
+selected using validation data. The reported tables use no such mixing.
 RPS and the decision-rule metrics remain finite for the unsmoothed repaired
 distribution. A contrast involving $\infty-\infty$ must be marked undefined,
 rather than treated as zero or a finite mean difference.
@@ -732,7 +744,7 @@ hypothesis than a single marginal reliability condition.
 \begin{table}[htbp]
 \centering
 \caption{Reported PO/NLL cumulative ECE and mean conditional simulation
-reference. The supplied summaries do not include reference intervals or Monte
+reference. The original summaries do not include reference intervals or Monte
 Carlo replicate counts. The reference mean is not a significance threshold.}
 \label{tab:calibration}
 \begin{tabular}{lrrr}
@@ -809,11 +821,10 @@ regularization consequences.
 
 \subsection{Run records and implementation provenance}
 
-The supplied documentation attributes the experiments to
-\texttt{benchmarks/compare.py}. Its run directory and complete manifest were not
-included with the material used for this revision; therefore the reported
-tables are retained as reported rather than presented as independently
-recomputed outputs.
+The benchmark records attribute the experiments to
+\texttt{benchmarks/compare.py}. Their run directory and complete manifest are
+not part of the repository; therefore the reported tables are presented as
+recorded rather than as independently recomputed outputs.
 
 A reproducible run record should identify the dataset hash and label order;
 realized row indices and any training subset; head, objective, permutation, and
@@ -823,9 +834,10 @@ test log probabilities; and software version or source revision. Histories,
 calibration bins, and simulation settings are needed to reconstruct the
 diagnostics in this report.
 
-The GBM helpers currently retain test-row predictions rather than deployable
-fitted estimators. Their stored-prediction interface must not be interpreted as
-a reusable predictor for new covariates. Likewise, a selected boosting iteration
+In version 0.2.0, the GBM helpers retained test-row predictions rather than
+deployable fitted estimators, so their stored-prediction interface was not a
+reusable predictor for new covariates; later versions keep the fitted
+estimators. A selected boosting iteration
 does not reveal whether the fitting loop exhausted its budget; that requires the
 last executed stage and stopping reason.
 

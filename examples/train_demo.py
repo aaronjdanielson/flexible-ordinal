@@ -27,21 +27,35 @@ def main():
     # Rows are independent and randomly generated here. Real grouped/temporal data
     # need group/time-aware splits created before this call.
     result = fit(
-        X[:1600], y[:1600], X[1600:2000], y[1600:2000],
-        classes=classes, hidden_dims=(32, 32), epochs=120, patience=15, seed=7,
+        X[:1600],
+        y[:1600],
+        X[1600:2000],
+        y[1600:2000],
+        classes=classes,
+        hidden_dims=(32, 32),
+        epochs=120,
+        patience=15,
+        seed=7,
     )
     predictor = result.predictor
     metrics = evaluate(predictor, X[2000:], y[2000:])
     save(predictor, args.output / "model.pt")
     restored = load(args.output / "model.pt")
     np.testing.assert_array_equal(
-        restored.predict_proba(X[2000:]), predictor.predict_proba(X[2000:]),
+        restored.predict_proba(X[2000:]),
+        predictor.predict_proba(X[2000:]),
     )
     with (args.output / "history.csv").open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(result.history[0]))
         writer.writeheader()
         writer.writerows(result.history)
-    summary = {"seed": 7, "best_epoch": result.best_epoch, "test": metrics}
+    summary = {
+        "seed": 7,
+        "best_epoch": result.best_epoch,
+        "epochs_run": result.epochs_run,
+        "stop_reason": result.stop_reason,
+        "test": metrics,
+    }
     with (args.output / "metrics.json").open("w") as handle:
         json.dump(summary, handle, indent=2)
     print(json.dumps(summary, indent=2))

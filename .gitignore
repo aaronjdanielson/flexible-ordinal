@@ -1,10 +1,38 @@
+# Python
 __pycache__/
 *.py[cod]
 *.egg-info/
-.pytest_cache/
-.venv/
-artifacts/
 build/
 dist/
-output/
+
+# Environments
+.venv/
+venv/
+.env
+
+# Tool caches
+.pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Generated outputs (benchmark runs, compiled reports, demo artifacts)
+artifacts/
+output/
+results/
+
+# LaTeX intermediates
+*.aux
+*.log
+*.out
+*.toc
+
+# OS and editor files
+.DS_Store
+.idea/
+.vscode/

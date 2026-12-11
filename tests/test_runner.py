@@ -6,11 +6,13 @@ import pytest
 pytest.importorskip("sklearn", reason="benchmark extra not installed")
 
 from benchmarks.compare import (
-    aggregate, category_orders, nested_training_subsets,
+    aggregate,
+    category_orders,
+    nested_training_subsets,
 )
 
-
 # --- category-order controls -------------------------------------------------
+
 
 def test_natural_order_always_runs_first():
     classes = (1, 2, 3, 4)
@@ -35,7 +37,7 @@ def test_permutations_are_distinct():
 def test_three_classes_yield_all_four_eligible_permutations():
     """K=3 has 3! - 2 = 4 eligible orders; a larger request must not exceed them."""
     orders = category_orders((1, 2, 3), n_permutations=99, seed=0)
-    assert len(orders) == 5                      # natural + 4
+    assert len(orders) == 5  # natural + 4
     assert len({o for _, o in orders[1:]}) == 4
 
 
@@ -44,9 +46,7 @@ def test_two_classes_have_no_eligible_permutation():
 
 
 def test_zero_permutations_gives_only_the_natural_order():
-    assert category_orders((1, 2, 3, 4), n_permutations=0, seed=0) == [
-        ("natural", (1, 2, 3, 4))
-    ]
+    assert category_orders((1, 2, 3, 4), n_permutations=0, seed=0) == [("natural", (1, 2, 3, 4))]
 
 
 def test_orders_are_deterministic_for_a_seed_and_differ_across_seeds():
@@ -64,6 +64,7 @@ def test_orders_preserve_the_original_label_values():
 
 
 # --- learning-curve subsets --------------------------------------------------
+
 
 def test_subsets_are_nested_and_keep_every_class():
     y = np.repeat([1, 2, 3], [60, 30, 4])
@@ -91,11 +92,23 @@ def test_a_class_with_one_row_survives_the_smallest_fraction():
 
 # --- aggregation -------------------------------------------------------------
 
+
 def _record(order_name, seed, nll):
-    return {"dataset": "d", "fraction": 1.0, "head": "h", "loss": "l",
-            "order_name": order_name, "init_seed": seed, "nll": nll,
-            "rps": 0.0, "accuracy": 0.0, "rank_mae": 0.0,
-            "cumulative_ece": 0.0, "classwise_ece": 0.0, "budget_limited": False}
+    return {
+        "dataset": "d",
+        "fraction": 1.0,
+        "head": "h",
+        "loss": "l",
+        "order_name": order_name,
+        "init_seed": seed,
+        "nll": nll,
+        "rps": 0.0,
+        "accuracy": 0.0,
+        "rank_mae": 0.0,
+        "cumulative_ece": 0.0,
+        "classwise_ece": 0.0,
+        "budget_limited": False,
+    }
 
 
 def test_permutations_are_averaged_within_a_seed_before_averaging_across_seeds():
@@ -107,13 +120,15 @@ def test_permutations_are_averaged_within_a_seed_before_averaging_across_seeds()
     would overstate precision.
     """
     records = [
-        _record("permuted-0", 0, 1.0), _record("permuted-1", 0, 3.0),
-        _record("permuted-0", 1, 2.0), _record("permuted-1", 1, 4.0),
+        _record("permuted-0", 0, 1.0),
+        _record("permuted-1", 0, 3.0),
+        _record("permuted-0", 1, 2.0),
+        _record("permuted-1", 1, 4.0),
     ]
     row = next(r for r in aggregate(records) if r["order"] == "permuted")
     assert row["n_seeds"] == 2 and row["n_fits"] == 4
     assert row["nll_mean"] == pytest.approx(2.5)
-    assert row["nll_sd"] == pytest.approx(0.5)      # sd of [2.0, 3.0], not of all four
+    assert row["nll_sd"] == pytest.approx(0.5)  # sd of [2.0, 3.0], not of all four
 
 
 def test_natural_and_permuted_are_summarized_separately():
@@ -124,9 +139,18 @@ def test_natural_and_permuted_are_summarized_separately():
 
 
 def test_failed_fits_are_excluded_from_summaries_but_not_from_records():
-    records = [_record("natural", 0, 1.0),
-               {"dataset": "d", "fraction": 1.0, "head": "h", "loss": "l",
-                "order_name": "natural", "init_seed": 1, "error": "boom"}]
+    records = [
+        _record("natural", 0, 1.0),
+        {
+            "dataset": "d",
+            "fraction": 1.0,
+            "head": "h",
+            "loss": "l",
+            "order_name": "natural",
+            "init_seed": 1,
+            "error": "boom",
+        },
+    ]
     rows = aggregate(records)
     assert len(rows) == 1 and rows[0]["n_fits"] == 1
 

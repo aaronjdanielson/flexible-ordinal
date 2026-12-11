@@ -4,35 +4,82 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flexible-ordinal"
-version = "0.2.0"
-description = "A small nonlinear ordered-logistic model with exact categorical likelihood"
+dynamic = ["version"]
+description = "Neural ordinal regression in PyTorch with interchangeable probability heads, training losses, and calibration diagnostics"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Aaron Danielson", email = "aaronjdanielson@gmail.com" }]
-keywords = ["ordinal-regression", "proportional-odds", "ordered-logistic", "pytorch"]
+keywords = [
+    "ordinal-regression",
+    "proportional-odds",
+    "ordered-logistic",
+    "continuation-ratio",
+    "calibration",
+    "pytorch",
+    "deep-learning",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Typing :: Typed",
 ]
-dependencies = ["numpy>=1.24", "torch>=2.2"]
+# torch 2.3 is the first release built against NumPy 2; older wheels break with it.
+dependencies = ["numpy>=1.24", "torch>=2.3"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
 # Gradient-boosted competitors in flexible_ordinal.gbm; the core stays numpy+torch.
 benchmark = ["scikit-learn>=1.3"]
+dev = ["pytest>=8", "ruff>=0.6", "build>=1.2"]
+
+[project.urls]
+Homepage = "https://github.com/aaronjdanielson/flexible-ordinal"
+Documentation = "https://github.com/aaronjdanielson/flexible-ordinal/tree/main/docs"
+Source = "https://github.com/aaronjdanielson/flexible-ordinal"
+Issues = "https://github.com/aaronjdanielson/flexible-ordinal/issues"
+Changelog = "https://github.com/aaronjdanielson/flexible-ordinal/blob/main/CHANGELOG.md"
+
+[tool.setuptools.dynamic]
+version = { attr = "flexible_ordinal.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+flexible_ordinal = ["py.typed"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # import sorting
+    "B",    # bugbear
+    "UP",   # pyupgrade
+    "SIM",  # simplify
+    "NPY",  # numpy-specific
+    "RUF",  # ruff-specific
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["flexible_ordinal", "benchmarks"]

@@ -1,4 +1,8 @@
-include LICENSE
-recursive-include examples *.py
-recursive-include tests *.pt *.npz
-recursive-include benchmarks *.py
+# Source distribution contents beyond the package itself. The tests and the
+# benchmark runner ship so that the test suite runs from an unpacked sdist.
+include LICENSE README.md CHANGELOG.md CITATION.cff
+graft tests
+graft benchmarks
+graft examples
+graft docs
+global-exclude *.py[cod] __pycache__ .DS_Store

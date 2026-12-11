@@ -4,37 +4,81 @@ The training objective is selectable; checkpoint selection stays on validation
 NLL so that heads and losses remain comparable on the same probability score.
 """
 
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
+from typing import Any, Literal
 
 import numpy as np
 import torch
+from numpy.typing import ArrayLike
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
-from .data import class_order, features, labels
+from .data import Label, class_order, features, labels
 from .losses import make_loss
 from .losses import rps as rps_loss
 from .model import OrdinalModel
 from .predict import Predictor
 
+StopReason = Literal["patience", "max_epochs"]
+
 
 @dataclass
 class FitResult:
+    """What `fit` returns: the selected model and the record of how it was chosen.
+
+    Attributes
+    ----------
+    predictor : Predictor
+        The model restored to the epoch with the lowest validation NLL.
+    history : list of dict
+        One record per executed epoch with keys ``epoch``, ``train_objective``,
+        ``train_nll``, ``valid_nll`` and ``valid_rps``.
+    best_epoch : int
+        The epoch whose parameters `predictor` holds (1-based).
+    head, loss : str
+        The probability head and training objective used.
+    stop_reason : {"patience", "max_epochs"}
+        ``"patience"`` if early stopping ended training, ``"max_epochs"`` if the
+        epoch budget ran out first. A budget-limited run may not have converged.
+    """
+
     predictor: Predictor
-    history: list[dict]
+    history: list[dict[str, float]]
     best_epoch: int
     head: str = "proportional_odds"
     loss: str = "nll"
+    stop_reason: StopReason = "max_epochs"
+
+    @property
+    def epochs_run(self) -> int:
+        """Number of epochs executed, which can exceed `best_epoch`."""
+        return len(self.history)
 
 
 def fit(
-    X_train, y_train, X_valid, y_valid, *, classes,
-    head="proportional_odds", loss="nll", head_options=None,
-    hidden_dims=(32, 32), epochs=200, batch_size=128,
-    learning_rate=1e-3, weight_decay=1e-4, patience=20,
-    min_delta=1e-4, seed=0, standardize=True,
-):
+    X_train: ArrayLike,
+    y_train: ArrayLike,
+    X_valid: ArrayLike,
+    y_valid: ArrayLike,
+    *,
+    classes: Sequence[Label],
+    head: str = "proportional_odds",
+    loss: str = "nll",
+    head_options: Mapping[str, Any] | None = None,
+    hidden_dims: Sequence[int] = (32, 32),
+    epochs: int = 200,
+    batch_size: int = 128,
+    learning_rate: float = 1e-3,
+    weight_decay: float = 1e-4,
+    patience: int = 20,
+    min_delta: float = 1e-4,
+    seed: int = 0,
+    standardize: bool = True,
+) -> FitResult:
     """Fit a fresh model and restore the lowest-validation-NLL checkpoint.
 
     head selects the probability parameterization and loss the training objective;
@@ -42,10 +86,63 @@ def fit(
     Checkpoint selection always uses validation NLL, including when training
     optimizes cumulative_bce or rps, so that fits stay comparable.
 
-    classes explicitly lists the labels from lowest to highest. Numeric features
-    must be finite and in the same column order in every split. Validation rows
-    select the epoch only; test rows must be kept outside this call. weight_decay
-    regularizes the score network, not the cutpoint gaps. This is point estimation.
+    Validation rows select the epoch only; keep test rows outside this call.
+    This is point estimation: there is no posterior and no burn-in.
+
+    Parameters
+    ----------
+    X_train, X_valid : array-like of shape (n_rows, n_features)
+        Finite numeric features with the same columns in the same order.
+        Impute and encode beforehand, fitting any such transform on training rows.
+    y_train, y_valid : array-like of shape (n_rows,)
+        Category labels drawn from `classes`. Every category must occur in
+        ``y_train``; ``y_valid`` may cover a subset.
+    classes : sequence of str or int
+        All categories, listed from lowest to highest. Only their order is used,
+        never their numeric spacing.
+    head : {"proportional_odds", "cumulative", "continuation", "softmax"}
+        Probability model; see `HEADS`.
+    loss : {"nll", "cumulative_bce", "rps"}
+        Training objective; see `LOSSES`.
+    head_options : mapping, optional
+        Keyword arguments for the head's constructor. No current head takes any.
+    hidden_dims : sequence of int, default (32, 32)
+        Widths of the shared SiLU feature network; ``()`` gives a linear model.
+    epochs : int, default 200
+        Maximum number of passes over the training rows.
+    batch_size : int, default 128
+        Minibatch size for optimization and for scoring whole splits.
+    learning_rate : float, default 1e-3
+        Adam step size.
+    weight_decay : float, default 1e-4
+        Adam weight decay on the network weights, excluding the
+        proportional-odds head's global cutpoint gaps.
+    patience : int, default 20
+        Stop after this many consecutive epochs without a validation-NLL
+        improvement larger than `min_delta`.
+    min_delta : float, default 1e-4
+        Improvement, in nats, needed to reset the patience counter. Smaller
+        improvements still update the returned checkpoint.
+    seed : int, default 0
+        Seeds initialization and minibatch order without touching the caller's
+        global torch RNG.
+    standardize : bool, default True
+        Center and scale features with training-row means and population
+        standard deviations (constant columns get scale one). Set False when an
+        external pipeline already scales the inputs.
+
+    Returns
+    -------
+    FitResult
+        The selected predictor, per-epoch history, best epoch and stop reason.
+
+    Raises
+    ------
+    ValueError
+        Invalid hyperparameters, inputs or labels, or a category absent from
+        the training rows.
+    FloatingPointError
+        A nonfinite loss during training.
     """
     if min(epochs, batch_size, patience) < 1:
         raise ValueError("epochs, batch_size, and patience must be positive.")
@@ -54,18 +151,26 @@ def fit(
         raise ValueError("Use a positive learning rate and nonnegative decay/min_delta.")
     objective = make_loss(loss)
     classes = class_order(classes)
-    X = features(X_train)
-    V = features(X_valid, X.shape[1])
-    y = labels(y_train, classes, len(X))
-    v = labels(y_valid, classes, len(V))
+    X = features(X_train, name="X_train")
+    V = features(X_valid, X.shape[1], name="X_valid")
+    y = labels(y_train, classes, len(X), name="y_train")
+    v = labels(y_valid, classes, len(V), name="y_valid")
     if len(y.unique()) != len(classes):
-        raise ValueError("Every declared category needs at least one training observation.")
+        missing = [label for rank, label in enumerate(classes) if not (y == rank).any()]
+        raise ValueError(
+            "Every declared category needs at least one training observation; "
+            f"missing from y_train: {missing!r}."
+        )
 
     # Localize initialization/shuffle randomness rather than resetting the caller's RNG.
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(seed)
         model = OrdinalModel(
-            X.shape[1], len(classes), hidden_dims, head=head, head_options=head_options,
+            X.shape[1],
+            len(classes),
+            hidden_dims,
+            head=head,
+            head_options=head_options,
         )
     # standardize=False leaves identity buffers, for callers whose own pipeline
     # already scaled the inputs; scaling twice would otherwise shrink the features.
@@ -76,34 +181,24 @@ def fit(
             model.feature_scale.copy_(torch.where(scale > 0, scale, torch.ones_like(scale)))
 
     loader = DataLoader(
-        TensorDataset(X, y), batch_size=batch_size, shuffle=True,
+        TensorDataset(X, y),
+        batch_size=batch_size,
+        shuffle=True,
         generator=torch.Generator().manual_seed(seed),
     )
-    # weight_decay regularizes the score network, never the cutpoint gaps; heads
-    # without gaps simply contribute an empty undecayed group.
-    gap_params = [
-        parameter for name, parameter in model.named_parameters()
-        if name.endswith("raw_gaps")
-    ]
-    gap_ids = {id(parameter) for parameter in gap_params}
-    decayed = [
-        parameter for parameter in model.parameters() if id(parameter) not in gap_ids
-    ]
-    optimizer = torch.optim.Adam([
-        {"params": decayed, "weight_decay": weight_decay},
-        {"params": gap_params, "weight_decay": 0.0},
-    ], lr=learning_rate)
+    optimizer = torch.optim.Adam(_parameter_groups(model, weight_decay), lr=learning_rate)
     history = []
     best_loss = stop_reference = float("inf")
     stale_epochs = 0
     best_state = None
     best_epoch = 0
+    stop_reason: StopReason = "max_epochs"
 
     def mean_scores(inputs, targets):
         """Row-weighted NLL, RPS, and training objective over a whole split."""
         totals = {"nll": 0.0, "rps": 0.0, "objective": 0.0}
         with torch.no_grad():
-            for xb, yb in zip(inputs.split(batch_size), targets.split(batch_size)):
+            for xb, yb in zip(inputs.split(batch_size), targets.split(batch_size), strict=True):
                 log_p = model(xb)
                 totals["nll"] += F.nll_loss(log_p, yb, reduction="sum").item()
                 totals["rps"] += rps_loss(log_p, yb).item() * len(xb)
@@ -116,7 +211,9 @@ def fit(
             optimizer.zero_grad(set_to_none=True)
             batch_loss = objective(model(xb), yb)
             if not torch.isfinite(batch_loss):
-                raise FloatingPointError("Nonfinite training loss; inspect inputs and learning rate.")
+                raise FloatingPointError(
+                    "Nonfinite training loss; inspect inputs and learning rate."
+                )
             batch_loss.backward()
             optimizer.step()
 
@@ -125,13 +222,15 @@ def fit(
         train_nll, valid_nll = train["nll"], valid["nll"]
         if not np.isfinite([train_nll, valid_nll, train["objective"]]).all():
             raise FloatingPointError("Nonfinite epoch loss; inspect inputs and learning rate.")
-        history.append({
-            "epoch": epoch,
-            "train_objective": train["objective"],
-            "train_nll": train_nll,
-            "valid_nll": valid_nll,
-            "valid_rps": valid["rps"],
-        })
+        history.append(
+            {
+                "epoch": epoch,
+                "train_objective": train["objective"],
+                "train_nll": train_nll,
+                "valid_nll": valid_nll,
+                "valid_rps": valid["rps"],
+            }
+        )
         if valid_nll < best_loss:
             best_loss, best_epoch = valid_nll, epoch
             best_state = deepcopy(model.state_dict())
@@ -140,7 +239,31 @@ def fit(
         else:
             stale_epochs += 1
         if stale_epochs >= patience:
+            stop_reason = "patience"
             break
 
     model.load_state_dict(best_state)
-    return FitResult(Predictor(model, classes), history, best_epoch, head, loss)
+    return FitResult(
+        Predictor(model, classes),
+        history,
+        best_epoch,
+        head,
+        loss,
+        stop_reason,
+    )
+
+
+def _parameter_groups(model: OrdinalModel, weight_decay: float) -> list[dict]:
+    """Adam groups: weight decay on the network, never on the cutpoint gaps.
+
+    Heads without global gaps simply contribute an empty undecayed group.
+    """
+    gap_params = [
+        parameter for name, parameter in model.named_parameters() if name.endswith("raw_gaps")
+    ]
+    gap_ids = {id(parameter) for parameter in gap_params}
+    decayed = [parameter for parameter in model.parameters() if id(parameter) not in gap_ids]
+    return [
+        {"params": decayed, "weight_decay": weight_decay},
+        {"params": gap_params, "weight_decay": 0.0},
+    ]

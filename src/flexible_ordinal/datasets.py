@@ -14,6 +14,8 @@ after parsing, so a changed upstream file fails loudly rather than quietly
 altering a benchmark.
 """
 
+from __future__ import annotations
+
 import csv
 import hashlib
 import io
@@ -21,10 +23,17 @@ import os
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from numpy.typing import ArrayLike
+
+    from .data import Label
 
 CACHE_ENV = "FLEXIBLE_ORDINAL_DATA"
 
@@ -42,7 +51,7 @@ class DatasetSpec:
     n_features: int
     source: str
     citation: str
-    member: str = ""          # file to extract when the download is a zip
+    member: str = ""  # file to extract when the download is a zip
     filename: str = ""
 
     @property
@@ -78,58 +87,81 @@ _CORN = (
 
 SPECS = {
     "wine_red": DatasetSpec(
-        name="wine_red", url=_UCI_WINE, member="winequality-red.csv",
+        name="wine_red",
+        url=_UCI_WINE,
+        member="winequality-red.csv",
         sha256="4a402cf041b025d4566d954c3b9ba8635a3a8a01e039005d97d6a710278cf05e",
-        reader="csv_semicolon_target_last", classes=(3, 4, 5, 6, 7, 8),
-        n_rows=1599, n_features=11,
+        reader="csv_semicolon_target_last",
+        classes=(3, 4, 5, 6, 7, 8),
+        n_rows=1599,
+        n_features=11,
         source="UCI Wine Quality (red); sensory quality score 0-10.",
         citation="Cortez et al. (2009), UCI dataset 186.",
     ),
     "wine_white": DatasetSpec(
-        name="wine_white", url=_UCI_WINE, member="winequality-white.csv",
+        name="wine_white",
+        url=_UCI_WINE,
+        member="winequality-white.csv",
         sha256="76c3f809815c17c07212622f776311faeb31e87610d52c26d87d6e361b169836",
-        reader="csv_semicolon_target_last", classes=(3, 4, 5, 6, 7, 8, 9),
-        n_rows=4898, n_features=11,
+        reader="csv_semicolon_target_last",
+        classes=(3, 4, 5, 6, 7, 8, 9),
+        n_rows=4898,
+        n_features=11,
         source="UCI Wine Quality (white); sensory quality score 0-10.",
         citation="Cortez et al. (2009), UCI dataset 186.",
     ),
     "era": DatasetSpec(
-        name="era", url=f"{_OPENML}/53564/ERA.arff",
+        name="era",
+        url=f"{_OPENML}/53564/ERA.arff",
         sha256="63cbcf3ada57aee50562f197793c94214d1e39a26726cd95549001f18b9227b8",
-        reader="arff_target_last", classes=tuple(range(1, 10)),
-        n_rows=1000, n_features=4,
+        reader="arff_target_last",
+        classes=tuple(range(1, 10)),
+        n_rows=1000,
+        n_features=4,
         source="Employee Rejection/Acceptance (OpenML did 1030).",
         citation="Ben-David; ORCA benchmark collection.",
     ),
     "esl": DatasetSpec(
-        name="esl", url=f"{_OPENML}/53561/ESL.arff",
+        name="esl",
+        url=f"{_OPENML}/53561/ESL.arff",
         sha256="e48c687b7bbb3b56c0ad9d324c2cae12f3a8645793bedd7877547ba37f648a66",
-        reader="arff_target_last", classes=tuple(range(1, 10)),
-        n_rows=488, n_features=4,
+        reader="arff_target_last",
+        classes=tuple(range(1, 10)),
+        n_rows=488,
+        n_features=4,
         source="Employee Selection (OpenML did 1027).",
         citation="Ben-David; ORCA benchmark collection.",
     ),
     "lev": DatasetSpec(
-        name="lev", url=f"{_OPENML}/53563/LEV.arff",
+        name="lev",
+        url=f"{_OPENML}/53563/LEV.arff",
         sha256="7f7be1a4e913a959d033b282c445b1ed3ca347a6fca7400f4b674527d8013256",
-        reader="arff_target_last", classes=(0, 1, 2, 3, 4),
-        n_rows=1000, n_features=4,
+        reader="arff_target_last",
+        classes=(0, 1, 2, 3, 4),
+        n_rows=1000,
+        n_features=4,
         source="Lecturers Evaluation (OpenML did 1029); labels are 0-4, not 1-5.",
         citation="Ben-David; ORCA benchmark collection.",
     ),
     "swd": DatasetSpec(
-        name="swd", url=f"{_OPENML}/53562/SWD.arff",
+        name="swd",
+        url=f"{_OPENML}/53562/SWD.arff",
         sha256="e943b8f9c1ae15f4e5d7042ed695f60494ce27af0e73411d16da0fccaf8343a5",
-        reader="arff_target_last", classes=(2, 3, 4, 5),
-        n_rows=1000, n_features=10,
+        reader="arff_target_last",
+        classes=(2, 3, 4, 5),
+        n_rows=1000,
+        n_features=10,
         source="Social Workers Decisions (OpenML did 1028); labels are 2-5, not 1-4.",
         citation="Ben-David; ORCA benchmark collection.",
     ),
     "fireman": DatasetSpec(
-        name="fireman", url=f"{_CORN}/fireman_example.csv",
+        name="fireman",
+        url=f"{_CORN}/fireman_example.csv",
         sha256="76b0bf66aa8a7ca87ada92029e780eb1d467d8afeae5d774eb565bd157966e04",
-        reader="csv_target_first", classes=tuple(range(1, 17)),
-        n_rows=40768, n_features=10,
+        reader="csv_target_first",
+        classes=tuple(range(1, 17)),
+        n_rows=40768,
+        n_features=10,
         source="Fireman example as distributed with the CORN experiments.",
         citation="Shi, Cao and Raschka (2021), arXiv:2111.08851.",
     ),
@@ -142,8 +174,11 @@ FIREMAN_BALANCED = {
     split: DatasetSpec(
         name=f"fireman_balanced_{split}",
         url=f"{_CORN}/fireman_example_balanced_{split}.csv",
-        sha256=digest, reader="csv_target_first", classes=tuple(range(0, 16)),
-        n_rows=rows, n_features=10,
+        sha256=digest,
+        reader="csv_target_first",
+        classes=tuple(range(0, 16)),
+        n_rows=rows,
+        n_features=10,
         source=(
             f"CORN balanced fireman {split} split. Labelled 0-15 upstream, while "
             "the full fireman_example.csv is labelled 1-16; the 16 ordered "
@@ -159,19 +194,19 @@ FIREMAN_BALANCED = {
 }
 
 
-def list_datasets():
+def list_datasets() -> list[str]:
     """Names accepted by `fetch`."""
     return sorted(SPECS)
 
 
-def describe(name):
+def describe(name: str) -> DatasetSpec:
     """Return the spec for one dataset without downloading anything."""
     if name not in SPECS:
         raise ValueError(f"Unknown dataset {name!r}; choose from {list_datasets()}.")
     return SPECS[name]
 
 
-def cache_dir(override=None):
+def cache_dir(override: str | os.PathLike[str] | None = None) -> Path:
     """Resolve the download cache directory."""
     if override is not None:
         return Path(override)
@@ -209,11 +244,16 @@ def _payload(spec, directory, download, timeout):
         payload = path.read_bytes()
         if _digest(payload) == spec.sha256:
             return payload
-        path.unlink()                     # corrupt or stale; re-fetch below
+        if not download:
+            # No verified copy is available. Keep the file: without a replacement,
+            # deleting it only hides the evidence of what went wrong.
+            raise FileNotFoundError(
+                f"Cached {spec.name} at {path} fails its checksum and download=False. "
+                "Delete it or allow a download to replace it."
+            )
+        path.unlink()  # corrupt or stale; re-fetch below
     if not download:
-        raise FileNotFoundError(
-            f"{spec.name} is not cached at {path} and download=False."
-        )
+        raise FileNotFoundError(f"{spec.name} is not cached at {path} and download=False.")
     payload = _download(spec, path, timeout)
     actual = _digest(payload)
     if actual != spec.sha256:
@@ -239,7 +279,7 @@ def _read_arff(text):
 
 def _read_delimited(text, delimiter):
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-    next(reader)                          # header
+    next(reader)  # header
     return np.asarray([row for row in reader if row], dtype=np.float64)
 
 
@@ -270,31 +310,58 @@ def _parse(spec, payload):
         )
     observed = tuple(sorted(set(y.tolist())))
     if observed != tuple(sorted(spec.classes)):
-        raise ValueError(
-            f"{spec.name} contains labels {observed}, expected {spec.classes}."
-        )
+        raise ValueError(f"{spec.name} contains labels {observed}, expected {spec.classes}.")
     return X, y
 
 
-def fetch(name, cache=None, download=True, timeout=120):
+def fetch(
+    name: str,
+    cache: str | os.PathLike[str] | None = None,
+    download: bool = True,
+    timeout: float = 120,
+) -> Dataset:
     """Load one benchmark, downloading and caching it if necessary.
 
     Returns a Dataset whose `classes` is the declared order, whose `X` is float64,
     and whose `y` holds the original labels rather than renumbered ranks.
+
+    Parameters
+    ----------
+    name : str
+        One of `list_datasets()`.
+    cache : path-like, optional
+        Cache directory. Defaults to ``$FLEXIBLE_ORDINAL_DATA`` or
+        ``~/.cache/flexible_ordinal``.
+    download : bool, default True
+        Download when no verified cached copy exists. With ``False``, a missing
+        or corrupt cache entry raises `FileNotFoundError`.
+    timeout : float, default 120
+        Network timeout in seconds.
+
+    Raises
+    ------
+    ValueError
+        Unknown name, checksum mismatch after download, or an upstream file
+        whose parsed shape or label set differs from the recorded spec.
+    ConnectionError
+        The download failed.
     """
     spec = describe(name)
     return _load(spec, cache, download, timeout)
 
 
-def fetch_fireman_balanced(cache=None, download=True, timeout=180):
+def fetch_fireman_balanced(
+    cache: str | os.PathLike[str] | None = None,
+    download: bool = True,
+    timeout: float = 180,
+) -> dict[str, Dataset]:
     """The CORN balanced train/valid/test partition, as three Datasets.
 
     This is a different benchmark from `fetch("fireman")`, not merely a split of
     it: the partition is fixed upstream and its class counts are equalized.
     """
     return {
-        split: _load(spec, cache, download, timeout)
-        for split, spec in FIREMAN_BALANCED.items()
+        split: _load(spec, cache, download, timeout) for split, spec in FIREMAN_BALANCED.items()
     }
 
 
@@ -304,18 +371,47 @@ def _load(spec, cache, download, timeout):
     X, y = _parse(spec, payload)
     counts = {label: int((y == label).sum()) for label in spec.classes}
     return Dataset(
-        name=spec.name, X=X, y=y, classes=spec.classes,
-        source=spec.source, citation=spec.citation, frequencies=counts,
+        name=spec.name,
+        X=X,
+        y=y,
+        classes=spec.classes,
+        source=spec.source,
+        citation=spec.citation,
+        frequencies=counts,
     )
 
 
-def stratified_split(y, classes, fractions=(0.6, 0.2, 0.2), seed=0):
+def stratified_split(
+    y: ArrayLike,
+    classes: Sequence[Label],
+    fractions: Sequence[float] = (0.6, 0.2, 0.2),
+    seed: int = 0,
+) -> tuple[np.ndarray, ...]:
     """Split row indices by class, preserving the natural class frequencies.
 
-    Returns one index array per fraction. Rare categories are the reason this
-    is not a plain shuffle: `fit` requires every declared class in the training
-    split, so each class contributes at least one row to the first split before
-    the remainder is divided proportionally.
+    Rare categories are the reason this is not a plain shuffle: `fit` requires
+    every declared class in the training split, so each class contributes at
+    least one row to the first split before the remainder is divided
+    proportionally. A class with at least as many rows as there are splits
+    places at least one row in every split; a class with fewer fills the
+    splits in order, so training keeps priority.
+
+    Parameters
+    ----------
+    y : array-like of shape (n_rows,)
+        Category labels.
+    classes : sequence of labels
+        Every category to split. Each must occur in ``y``.
+    fractions : sequence of float, default (0.6, 0.2, 0.2)
+        Positive relative split sizes; normalized to sum to one. Integer
+        rounding and the coverage rules above take precedence over exact shares.
+    seed : int, default 0
+        Seed for the per-class shuffles.
+
+    Returns
+    -------
+    tuple of ndarray
+        One sorted array of row indices per fraction, e.g. ``(train, valid, test)``.
     """
     if len(fractions) < 2 or any(f <= 0 for f in fractions):
         raise ValueError("fractions must be at least two positive shares.")
@@ -336,9 +432,13 @@ def stratified_split(y, classes, fractions=(0.6, 0.2, 0.2), seed=0):
             continue
         cuts = np.cumsum([round(share * len(rows)) for share in shares[:-1]])
         cuts = np.clip(cuts, 1, len(rows) - (len(shares) - 1))
-        for bucket, part in zip(buckets, np.split(rows, cuts)):
+        # Clipping can leave neighboring cuts equal, which would empty a split
+        # even though there are enough rows for all of them. Separate them; the
+        # last cut is then at most len(rows) - 1, so the final split is nonempty.
+        for index in range(1, len(cuts)):
+            cuts[index] = max(cuts[index], cuts[index - 1] + 1)
+        for bucket, part in zip(buckets, np.split(rows, cuts), strict=True):
             bucket.append(part)
     return tuple(
-        np.sort(np.concatenate(bucket)) if bucket else np.empty(0, dtype=int)
-        for bucket in buckets
+        np.sort(np.concatenate(bucket)) if bucket else np.empty(0, dtype=int) for bucket in buckets
     )

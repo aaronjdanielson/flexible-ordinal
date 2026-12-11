@@ -9,10 +9,17 @@ in which v0.1.0 drew its parameters. A given seed therefore still reproduces the
 v0.1.0 proportional-odds model exactly.
 """
 
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
 import torch
 from torch import nn
 
-from .heads import cutpoints, make_head, ordered_log_probs  # noqa: F401  (re-exported)
+# `cutpoints` and `ordered_log_probs` are re-exported for code written against
+# v0.1.0, when they lived in this module.
+from .heads import cutpoints, make_head, ordered_log_probs  # noqa: F401
 
 
 class OrdinalModel(nn.Module):
@@ -24,9 +31,14 @@ class OrdinalModel(nn.Module):
     """
 
     def __init__(
-        self, n_features, n_classes, hidden_dims=(32, 32),
-        head="proportional_odds", head_options=None, dtype=None,
-    ):
+        self,
+        n_features: int,
+        n_classes: int,
+        hidden_dims: Sequence[int] = (32, 32),
+        head: str = "proportional_odds",
+        head_options: Mapping[str, Any] | None = None,
+        dtype: torch.dtype | None = None,
+    ) -> None:
         super().__init__()
         if n_features < 1 or n_classes < 2 or any(width < 1 for width in hidden_dims):
             raise ValueError("Require positive feature/hidden sizes and at least two classes.")
@@ -54,7 +66,7 @@ class OrdinalModel(nn.Module):
         self.register_buffer("feature_scale", torch.ones(n_features, dtype=torch.float64))
 
     @property
-    def cutpoints(self):
+    def cutpoints(self) -> torch.Tensor:  # noqa: F811  (shadows the module re-export)
         """Global cutpoints; only heads that define them have this property."""
         return self.head.cutpoints
 
@@ -68,11 +80,12 @@ class OrdinalModel(nn.Module):
         return super().__getattr__(name)
 
     @property
-    def parameter_dtype(self):
+    def parameter_dtype(self) -> torch.dtype:
         """The dtype of the network parameters, which need not be the buffer dtype."""
         return next(self.parameters()).dtype
 
-    def shared_features(self, X):
+    def shared_features(self, X: torch.Tensor) -> torch.Tensor:
+        """Standardize the inputs and apply the shared feature network."""
         # Center and scale in float64, then cast: after centering the values are
         # small and well conditioned, so the downcast costs no distinctions.
         standardized = (
@@ -80,11 +93,17 @@ class OrdinalModel(nn.Module):
         ) / self.feature_scale.to(torch.float64)
         return self.feature_net(standardized.to(self.parameter_dtype))
 
-    def latent_score(self, X):
+    def latent_score(self, X: torch.Tensor) -> torch.Tensor:
         """Shared scalar score; only heads that define one have this method."""
         if not hasattr(self.head, "latent_score"):
             raise AttributeError(f"The {self.head_name!r} head has no shared scalar score.")
         return self.head.latent_score(self.shared_features(X))
 
-    def forward(self, X):
+    def forward(self, X: torch.Tensor) -> torch.Tensor:
+        """Return (rows, K) normalized category log probabilities.
+
+        The proportional-odds and softmax heads return the parameter dtype; the
+        continuation and cumulative heads return float64, because they accumulate
+        log probabilities along a path. `torch.nn.functional.nll_loss` accepts both.
+        """
         return self.head(self.shared_features(X))

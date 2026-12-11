@@ -1,26 +1,58 @@
 """Metrics from a held-out dataset; no fitting, tuning, or probability clipping."""
 
+from __future__ import annotations
+
+import numbers
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any, Protocol
 
 import numpy as np
 import torch
+from numpy.typing import ArrayLike
 
-from .data import class_order, labels
+from .data import Label, class_order, labels
 from .heads import assert_normalized
 from .losses import rps as rps_loss
+from .predict import median_ranks
 
 
-def evaluate(predictor, X, y):
-    """NLL, normalized RPS, mode accuracy, and median absolute rank error.
+class SupportsLogProba(Protocol):
+    """Anything `evaluate` can score: a `Predictor`, stored predictions, or a GBM helper."""
+
+    classes: tuple[Label, ...]
+
+    def predict_log_proba(self, X: Any) -> np.ndarray: ...
+
+
+def evaluate(predictor: SupportsLogProba, X: ArrayLike, y: ArrayLike) -> dict[str, float]:
+    """Score predictions for held-out rows.
 
     NLL is computed directly from stable log probabilities. Rank MAE uses positions
     in the explicit class order, not numerical distances between class labels.
+
+    Parameters
+    ----------
+    predictor : Predictor or compatible
+        Any object with ``predict_log_proba(X)`` and ``classes``.
+    X : array-like of shape (n_rows, n_features)
+        Held-out features.
+    y : array-like of shape (n_rows,)
+        Held-out labels, each one of ``predictor.classes``.
+
+    Returns
+    -------
+    dict
+        ``nll``: mean negative log probability of the observed category (nats).
+        ``rps``: ranked probability score, normalized by K-1.
+        ``accuracy``: fraction correct under the mode rule.
+        ``rank_mae``: mean absolute rank error of the median-rule prediction.
+        Lower is better for all but accuracy.
     """
     log_p = predictor.predict_log_proba(X)
     ranks = labels(y, predictor.classes, len(log_p)).numpy()
     p = np.exp(log_p)
-    cdf = np.cumsum(p, axis=1)[:, :-1]
-    median = (cdf < 0.5).sum(axis=1)
+    median = median_ranks(p)
     # Share one RPS definition with training rather than restating it here.
     rps = rps_loss(torch.from_numpy(log_p), torch.from_numpy(ranks))
     return {
@@ -42,9 +74,9 @@ class StoredPredictions:
     """
 
     log_proba: np.ndarray
-    classes: tuple
+    classes: tuple[Label, ...]
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.log_proba = np.asarray(self.log_proba, dtype=np.float64)
         if self.log_proba.ndim != 2:
             raise ValueError("log_proba must be a (rows, K) matrix.")
@@ -53,12 +85,19 @@ class StoredPredictions:
             raise ValueError("log_proba columns must match the number of classes.")
         assert_normalized(torch.from_numpy(self.log_proba))
 
-    def predict_log_proba(self, X=None):
+    def predict_log_proba(self, X: Any = None) -> np.ndarray:
         return self.log_proba
 
 
-def score_predictions(log_proba, y, classes):
-    """Score saved log probabilities without refitting anything."""
+def score_predictions(
+    log_proba: ArrayLike,
+    y: ArrayLike,
+    classes: Sequence[Label],
+) -> dict[str, float]:
+    """Score saved (rows, K) log probabilities without refitting anything.
+
+    Returns the same metrics as `evaluate`. Columns must follow `classes`.
+    """
     return evaluate(StoredPredictions(log_proba, classes), None, y)
 
 
@@ -78,14 +117,25 @@ def _bin_events(probability, outcome, n_bins):
         predicted = float(probability[mask].mean())
         observed = float(outcome[mask].mean())
         total += count * abs(predicted - observed)
-        rows.append({
-            "bin": b, "bin_left": b / n_bins, "bin_right": (b + 1) / n_bins,
-            "count": count, "mean_predicted": predicted, "observed_frequency": observed,
-        })
+        rows.append(
+            {
+                "bin": b,
+                "bin_left": b / n_bins,
+                "bin_right": (b + 1) / n_bins,
+                "count": count,
+                "mean_predicted": predicted,
+                "observed_frequency": observed,
+            }
+        )
     return rows, total / len(probability)
 
 
-def calibration(log_proba, y, classes, n_bins=10):
+def calibration(
+    log_proba: ArrayLike,
+    y: ArrayLike,
+    classes: Sequence[Label],
+    n_bins: int = 10,
+) -> dict[str, Any]:
     """Per-boundary and class-wise reliability tables with bin counts.
 
     Cumulative bins score each event Y <= k; class-wise bins score each event
@@ -96,7 +146,28 @@ def calibration(log_proba, y, classes, n_bins=10):
     perfectly calibrated predictor still scores roughly 0.085 at n=98 with K=9,
     0.057 at n=200 with K=5, and 0.008 at n=20000. Compare them only at equal n,
     and prefer the returned bin tables to the scalars.
+
+    Parameters
+    ----------
+    log_proba : array-like of shape (n_rows, K)
+        Category log probabilities with columns in `classes` order.
+    y : array-like of shape (n_rows,)
+        Observed labels.
+    classes : sequence of str or int
+        Categories from lowest to highest.
+    n_bins : int, default 10
+        Number of equal-width probability bins.
+
+    Returns
+    -------
+    dict
+        ``cumulative_ece`` and ``classwise_ece`` (means over events of the
+        count-weighted absolute gap), ``n_bins``, and ``rows``: one record per
+        nonempty bin with its event kind, boundary, label, edges, count, mean
+        prediction and observed frequency.
     """
+    if not isinstance(n_bins, numbers.Integral) or isinstance(n_bins, bool) or n_bins < 1:
+        raise ValueError(f"n_bins must be a positive integer; got {n_bins!r}.")
     stored = StoredPredictions(log_proba, classes)
     ranks = labels(y, stored.classes, len(stored.log_proba)).numpy()
     p = np.exp(stored.log_proba)
@@ -107,20 +178,22 @@ def calibration(log_proba, y, classes, n_bins=10):
         rows, gap = _bin_events(cdf[:, k], (ranks <= k).astype(float), n_bins)
         cumulative_gaps.append(gap)
         for row in rows:
-            cumulative_rows.append({"kind": "cumulative", "boundary": k,
-                                    "label": stored.classes[k], **row})
+            cumulative_rows.append(
+                {"kind": "cumulative", "boundary": k, "label": stored.classes[k], **row}
+            )
 
     classwise_rows, classwise_gaps = [], []
     for j in range(p.shape[1]):
         rows, gap = _bin_events(p[:, j], (ranks == j).astype(float), n_bins)
         classwise_gaps.append(gap)
         for row in rows:
-            classwise_rows.append({"kind": "classwise", "boundary": j,
-                                   "label": stored.classes[j], **row})
+            classwise_rows.append(
+                {"kind": "classwise", "boundary": j, "label": stored.classes[j], **row}
+            )
 
     return {
         "cumulative_ece": float(np.mean(cumulative_gaps)),
         "classwise_ece": float(np.mean(classwise_gaps)),
-        "n_bins": n_bins,
+        "n_bins": int(n_bins),
         "rows": cumulative_rows + classwise_rows,
     }

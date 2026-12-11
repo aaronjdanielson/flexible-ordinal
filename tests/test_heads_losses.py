@@ -23,8 +23,7 @@ def test_every_head_returns_normalized_log_probabilities(head):
     assert torch.isfinite(log_p).all()
     assert (log_p <= 0).all()
     # The continuation and cumulative heads accumulate and return float64.
-    torch.testing.assert_close(log_p.exp().sum(1),
-                               torch.ones(16, dtype=log_p.dtype))
+    torch.testing.assert_close(log_p.exp().sum(1), torch.ones(16, dtype=log_p.dtype))
 
 
 def test_softmax_nll_agrees_with_cross_entropy():
@@ -72,10 +71,10 @@ def test_extreme_scores_keep_losses_and_gradients_finite(loss_name):
     model = _model("proportional_odds", n_features=1, n_classes=3, hidden_dims=())
     with torch.no_grad():
         model.head.score.weight.zero_()
-        model.head.score.bias.fill_(-800.0)      # underflows in probability space
+        model.head.score.bias.fill_(-800.0)  # underflows in probability space
     X = torch.zeros(4, 1)
     y = torch.tensor([2, 2, 0, 1])
-    assert (model(X).exp() == 0).any()           # genuinely underflowed
+    assert (model(X).exp() == 0).any()  # genuinely underflowed
     loss = LOSSES[loss_name](model(X), y)
     assert torch.isfinite(loss)
     loss.backward()
@@ -101,12 +100,25 @@ def test_fit_accepts_every_head_and_loss_and_logs_both(head, loss_name):
     X = rng.normal(size=(120, 3))
     y = np.asarray(["a", "b", "c"])[rng.integers(0, 3, 120)]
     result = fit(
-        X[:80], y[:80], X[80:], y[80:], classes=["a", "b", "c"],
-        head=head, loss=loss_name, hidden_dims=(4,), epochs=3, patience=3, seed=0,
+        X[:80],
+        y[:80],
+        X[80:],
+        y[80:],
+        classes=["a", "b", "c"],
+        head=head,
+        loss=loss_name,
+        hidden_dims=(4,),
+        epochs=3,
+        patience=3,
+        seed=0,
     )
     assert result.head == head and result.loss == loss_name
     assert set(result.history[0]) == {
-        "epoch", "train_objective", "train_nll", "valid_nll", "valid_rps",
+        "epoch",
+        "train_objective",
+        "train_nll",
+        "valid_nll",
+        "valid_rps",
     }
     p = result.predictor.predict_proba(X)
     assert np.isfinite(p).all() and (p >= 0).all()
@@ -144,8 +156,10 @@ def test_version_one_checkpoint_migrates_and_reproduces_saved_predictions():
     # float32. Centering now happens in float64, which shifts results by a few
     # float32 ulps. The migration itself is exact; this tolerance is round-off.
     np.testing.assert_allclose(
-        predictor.predict_log_proba(reference["X"]), reference["log_proba"],
-        rtol=0, atol=1e-5,
+        predictor.predict_log_proba(reference["X"]),
+        reference["log_proba"],
+        rtol=0,
+        atol=1e-5,
     )
 
 

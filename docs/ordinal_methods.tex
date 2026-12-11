@@ -28,8 +28,8 @@
 \DeclareMathOperator*{\argmin}{arg\,min}
 \DeclareMathOperator*{\argmax}{arg\,max}
 \title{Ordinal Regression\\[0.3em]\large Neural Heads, Boosted Baselines, and Controlled Comparisons}
-\author{}
-\date{September 8, 2026}
+\author{Aaron Danielson}
+\date{Revised December 10, 2026}
 
 \begin{document}
 \maketitle
@@ -43,7 +43,7 @@ cumulative losses, separate threshold networks, CORN, flexible transformation
 models, location-scale models, unimodal outputs, and softmax models with ordinal
 scores, together with multiclass and cumulative-binary gradient-boosted baselines.
 We give numerical identities, identification constraints, and the exact mapping
-to the supplied Python implementation. Four neural heads and three common losses
+to the \texttt{flexible-ordinal} Python implementation. Four neural heads and three common losses
 are implemented; remaining extensions are marked as proposals. We document
 prototype GBM behavior separately. This document makes no comparative empirical
 performance claims; findings from the resulting experiments are reported in the
@@ -78,11 +78,11 @@ scalar score in a model that actually has one. Mathematical labels begin at 1;
 the package stores their zero-based positions internally.
 
 \paragraph{Implementation snapshot.}
-The supplied \texttt{heads.py} registers \texttt{proportional\_odds},
+The package's \texttt{heads.py} registers \texttt{proportional\_odds},
 \texttt{softmax}, \texttt{continuation}, and \texttt{cumulative}.
 Every neural head supports \texttt{nll}, \texttt{cumulative\_bce}, and
-\texttt{rps} through the same trainer. The supplied \texttt{gbm.py} contains
-multiclass and Frank--Hall cumulative-binary histogram boosting prototypes;
+\texttt{rps} through the same trainer. The package's \texttt{gbm.py} contains
+multiclass and Frank--Hall cumulative-binary histogram boosting baselines;
 these use separate fitting code. Ordered probit, location--scale, and binomial
 heads remain proposed. Implementation availability does not imply that every
 head/loss combination has been run in the benchmark reports.
@@ -334,7 +334,7 @@ This is an ONTRAM-style \emph{complex-intercept} model: the entire ordered
 transformation depends on $x$. Equation (13) of Kook et al.\ uses exponential
 positive increments; we use softplus increments. Both span positive gaps when
 their raw functions are unrestricted, but they differ in finite-network
-parameterization, regularization, and optimization. The supplied head does not
+parameterization, regularization, and optimization. The package's head does not
 implement the paper's full collection of interpretable additive components.
 The simpler PO reference is itself within the broader ONTRAM family.
 
@@ -448,21 +448,24 @@ distribution. Squared CDF error in \eqref{eq:rps} has a different target.
 \section{Gradient-boosted tabular comparators}
 
 \subsection{Multiclass histogram boosting}
-The supplied \texttt{fit\_multiclass\_gbm} uses scikit-learn's
+The package's \texttt{fit\_multiclass\_gbm} uses scikit-learn's
 \texttt{HistGradientBoostingClassifier} \cite{sklearnhgb} to fit an unrestricted
 multiclass log-loss model. With boosted scores $F_k(x)$, its class probabilities
 use the softmax expression \eqref{eq:softmax}. The probability link is shared
 with the neural softmax control, but the feature representation, optimization,
 and regularization come from boosted trees.
 
-The declared class order is restored after prediction because the estimator
-maintains its own class ordering. A change only to this declared order leaves
-the supplied multiclass fit unchanged; this is narrower than proving identical
-fits under every relabeling, random seed, and training implementation.
+The estimator is fitted to integer codes given by each label's position in the
+sorted label set, which is the encoding scikit-learn derives from the raw labels,
+and its output columns are then mapped to the declared class order. The encoding
+does not depend on the declared order, so changing that order changes only the
+output-column mapping and leaves the fit itself unchanged. This is a property of
+this implementation, narrower than proving identical fits under every
+relabeling, random seed, and training implementation.
 
 \subsection{Frank--Hall cumulative-binary boosting}
 Frank and Hall \cite{frank2001} reduce an ordinal problem to $K-1$ binary
-problems. The supplied \texttt{fit\_ordinal\_gbm} fits boosted scores $F_k(x)$
+problems. The package's \texttt{fit\_ordinal\_gbm} fits boosted scores $F_k(x)$
 for the \emph{unconditional} survival events
 \begin{equation}
  q_k(x)=\sig(F_k(x))\approx\Prb(Y>k\mid x),\qquad k=1,\ldots,K-1.
@@ -473,7 +476,7 @@ Combining these losses gives \eqref{eq:cbce}, up to its specified normalization.
 This differs from CORN's conditional survival events and path likelihood.
 The raw class differences in \eqref{eq:difference} can be negative.
 
-The supplied prototype explicitly applies the running-minimum repair
+The implementation explicitly applies the running-minimum repair
 \begin{equation}
  \widetilde q_k(x)=\min_{1\le j\le k}q_j(x),\qquad
  \widetilde p_k(x)=\widetilde q_{k-1}(x)-\widetilde q_k(x),
@@ -495,20 +498,20 @@ A separately named alternative is equal-weight isotonic projection,
 \end{equation}
 which is equivariant to reversal and complementation of the survival vector.
 It gives $(0.5,0,0.5)$ for the example. Equation \eqref{eq:gbm-isotonic} is a
-recommended alternative, \emph{not} the repair currently in the supplied
+recommended alternative, \emph{not} the repair currently in
 \texttt{gbm.py}. Both repairs can tie adjacent survival values, yielding zero
 mass for a middle category. Shape enforcement does not imply calibration.
 
 \subsection{Optional uniform smoothing and infinite log scores}
-The prototype's \texttt{floor} option applies
+The \texttt{floor} option applies
 \begin{equation}
  p_k^{(\epsilon)}(x)=(1-\epsilon)\widetilde p_k(x)+\epsilon/K,
- \qquad 0\le\epsilon\le1.
+ \qquad 0\le\epsilon<1.
  \label{eq:gbm-smoothing}
 \end{equation}
 The mixing weight is $\epsilon$; the per-class lower bound is $\epsilon/K$.
 For positive $\epsilon$, this gives positive probabilities mathematically.
-The supplied function does not yet validate the stated range. It is an explicit
+The function rejects values outside this range. It is an explicit
 additional modeling choice, to be specified in advance or selected using
 validation data. It changes NLL and RPS and can change the predictive median.
 
@@ -518,13 +521,14 @@ NaNs, and a failed fit. RPS remains finite. Aggregation must preserve those
 distinctions, and a contrast $\infty-\infty$ is undefined. Reporting only the
 finite-NLL runs would change the comparison population.
 
-\paragraph{Prototype status and selection policy.}
-The GBM code is documented as supplied; it has not been repaired in this head
-review. It retains test predictions instead of fitted estimators, so its
-\texttt{predict\_log\_proba(X)} does not yet predict new rows. Its staged
-selection also assumes zero/one binary labels and skips partial final stages.
-These implementation issues must be addressed before treating it as a reusable
-prediction backend.
+\paragraph{Implementation status and selection policy.}
+In version 0.2.0 the GBM helpers retained only test predictions, so
+\texttt{predict\_log\_proba(X)} did not predict new rows; staged selection also
+assumed zero/one binary labels and skipped a partial final stage. Later versions
+keep the fitted estimators, so \texttt{predict\_log\_proba(X)} evaluates new
+rows; score every stage by the validation log probability of the observed
+label; and always evaluate a final stage at \texttt{max\_iter}. Fitted GBM
+predictors are still not serialized by the neural save/load interface.
 
 The ordinal prototype selects each threshold model using its own validation
 binary loss. This is not selection by the NLL of the final repaired category
@@ -653,7 +657,7 @@ temporal data require appropriate splits and uncertainty units.
 
 \section{Implementation and remaining extensions}
 
-The supplied package separates model, data handling, training, prediction,
+The package separates model, data handling, training, prediction,
 evaluation, and serialization. Its existing \texttt{heads.py} and
 \texttt{losses.py} preserve \texttt{model(X)} returning normalized category
 log probabilities, with one training loop.
@@ -668,9 +672,10 @@ log probabilities, with one training loop.
  the conditional-subset loss and gradients, arbitrary positive probability
  reconstruction, binary reductions, PO nesting, extreme-value arithmetic,
  all three training objectives, and save/load prediction recovery.
- \item \textbf{GBM prototypes.} Document multiclass and Frank--Hall fits as
- separate backends. Their prediction persistence, label handling, stage
- accounting, and repair/selection policy need completion before integration.
+ \item \textbf{GBM baselines.} Document multiclass and Frank--Hall fits as
+ separate backends. They now predict new rows and validate their labels and
+ settings; serialization and the repair/selection policy remain open before
+ integration.
  \item \textbf{Controlled experiments.} Existing pilot reports do not
  establish universal method rankings or absence of ordinal inductive bias.
  Continue with known-probability simulations and paired order controls.

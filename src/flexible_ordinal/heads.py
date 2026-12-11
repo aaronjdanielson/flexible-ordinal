@@ -6,6 +6,13 @@ Properties such as `latent_score` and `cutpoints` belong to the heads that
 define them, so generic training and prediction must not assume they exist.
 """
 
+from __future__ import annotations
+
+import inspect
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Any
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -110,7 +117,6 @@ class SoftmaxHead(nn.Module):
         return F.log_softmax(self.logits(features), dim=1)
 
 
-
 def continuation_log_probs(z, validate=True):
     """Return (rows, K) log probabilities from K-1 conditional continuation logits.
 
@@ -128,9 +134,9 @@ def continuation_log_probs(z, validate=True):
     float32 log probabilities can otherwise overflow when added along a path.
     """
     z = z.to(torch.float64)
-    log_continue = F.logsigmoid(z)           # log r_k
-    log_stop = F.logsigmoid(-z)              # log (1 - r_k)
-    prefix = log_continue.cumsum(dim=1)      # sum_{j<=k} log r_j
+    log_continue = F.logsigmoid(z)  # log r_k
+    log_stop = F.logsigmoid(-z)  # log (1 - r_k)
+    prefix = log_continue.cumsum(dim=1)  # sum_{j<=k} log r_j
     carried = torch.cat([prefix.new_zeros(len(prefix), 1), prefix[:, :-1]], dim=1)
     log_p = torch.cat([log_stop + carried, prefix[:, -1:]], dim=1)
     if validate:
@@ -167,7 +173,6 @@ class ContinuationHead(nn.Module):
 
     def forward(self, features):
         return continuation_log_probs(self.logits(features))
-
 
 
 def transformation_log_probs(first, raw_gaps, validate=True):
@@ -238,16 +243,26 @@ class FlexibleCumulativeHead(nn.Module):
         return transformation_log_probs(out[:, 0], out[:, 1:])
 
 
-HEADS = {
-    ProportionalOddsHead.name: ProportionalOddsHead,
-    SoftmaxHead.name: SoftmaxHead,
-    ContinuationHead.name: ContinuationHead,
-    FlexibleCumulativeHead.name: FlexibleCumulativeHead,
-}
+HEADS: Mapping[str, type[nn.Module]] = MappingProxyType(
+    {
+        ProportionalOddsHead.name: ProportionalOddsHead,
+        SoftmaxHead.name: SoftmaxHead,
+        ContinuationHead.name: ContinuationHead,
+        FlexibleCumulativeHead.name: FlexibleCumulativeHead,
+    }
+)
+"""Head classes by name. Read-only: an explicit switch, not a plugin registry."""
 
 
-def make_head(name, in_features, n_classes, **options):
+def make_head(name: str, in_features: int, n_classes: int, **options: Any) -> nn.Module:
     """Construct a head by name; an explicit switch, not a plugin registry."""
     if name not in HEADS:
         raise ValueError(f"Unknown head {name!r}; choose from {sorted(HEADS)}.")
-    return HEADS[name](in_features, n_classes, **options)
+    head = HEADS[name]
+    try:
+        inspect.signature(head).bind(in_features, n_classes, **options)
+    except TypeError as error:
+        raise ValueError(
+            f"Invalid head_options for the {name!r} head: {sorted(options)}. ({error})"
+        ) from error
+    return head(in_features, n_classes, **options)

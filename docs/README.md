@@ -1,0 +1,30 @@
+# flexible-ordinal documentation
+
+[← Project README](../README.md)
+
+| Page | Contents |
+| --- | --- |
+| [User guide](user-guide.md) | Input requirements, `fit()` arguments, training history, prediction, saving and loading, custom training loops |
+| [Models and training objectives](models.md) | The four probability heads, the three losses, identification, and relation to CORAL, CORN, and ONTRAM |
+| [Evaluation and calibration](evaluation.md) | Predictive scores, scoring saved predictions, and reliability tables |
+| [Benchmark datasets](datasets.md) | Downloading and verifying the seven benchmarks, and stratified splitting |
+| [Benchmarks and baselines](benchmarks.md) | Comparing heads, the comparison runner, category-order controls, and gradient-boosting baselines |
+
+## Technical reports
+
+| Report | PDF | Source |
+| --- | --- | --- |
+| Methods note: probability models, objectives, identification, numerical evaluation, and references | [ordinal_methods.pdf](https://github.com/aaronjdanielson/flexible-ordinal/releases/latest/download/ordinal_methods.pdf) | [ordinal_methods.tex](ordinal_methods.tex) |
+| Results report: experimental protocol, benchmark measurements, and limits on their interpretation | [ordinal_results.pdf](https://github.com/aaronjdanielson/flexible-ordinal/releases/latest/download/ordinal_results.pdf) | [ordinal_results.tex](ordinal_results.tex) |
+
+The PDFs are attached to each GitHub release. To build them locally from the
+repository root (requires a LaTeX installation; no `.bib` files or images are
+needed):
+
+```bash
+mkdir -p output/pdf
+for doc in ordinal_methods ordinal_results; do
+  pdflatex -halt-on-error -interaction=nonstopmode -output-directory=output/pdf "docs/$doc.tex"
+  pdflatex -halt-on-error -interaction=nonstopmode -output-directory=output/pdf "docs/$doc.tex"
+done
+```

@@ -10,8 +10,15 @@ Cumulative quantities come from `logcumsumexp` in both directions rather than
 probability clipping.
 """
 
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
+
 import torch
 from torch.nn import functional as F
+
+Loss = Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
 
 
 def log_cdf_and_survival(log_p):
@@ -53,10 +60,13 @@ def rps(log_p, y_ranks):
     return (log_cdf.exp() - targets).square().mean()
 
 
-LOSSES = {"nll": nll, "cumulative_bce": cumulative_bce, "rps": rps}
+LOSSES: Mapping[str, Loss] = MappingProxyType(
+    {"nll": nll, "cumulative_bce": cumulative_bce, "rps": rps}
+)
+"""Training objectives by name. Read-only."""
 
 
-def make_loss(name):
+def make_loss(name: str) -> Loss:
     """Look up a training objective by name."""
     if name not in LOSSES:
         raise ValueError(f"Unknown loss {name!r}; choose from {sorted(LOSSES)}.")
