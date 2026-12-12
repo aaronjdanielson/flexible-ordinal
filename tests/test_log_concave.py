@@ -68,8 +68,8 @@ def test_it_reconstructs_any_strictly_log_concave_distribution():
 
 @pytest.mark.parametrize("n_classes", [2, 3, 5, 9])
 @pytest.mark.parametrize("prob", [0.1, 0.5, 0.85])
-def test_constant_decrements_give_the_binomial_family(n_classes, prob):
-    """Binomial(K-1, prob) on the ranks is the special case with constant outputs."""
+def test_fixed_rank_dependent_decrements_give_the_binomial_family(n_classes, prob):
+    """Binomial(K-1, prob) is the special case with fixed, rank-dependent decrements."""
     torch.manual_seed(0)
     model = OrdinalModel(3, n_classes, hidden_dims=(), head="log_concave", dtype=torch.float64)
     n = n_classes - 1

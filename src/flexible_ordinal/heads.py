@@ -329,11 +329,45 @@ def log_concave_log_probs(first_slope, raw_decrements, validate=True):
     terms, which keeps them non-increasing under floating-point rounding too.
     Accumulation and returned log probabilities use float64.
     """
+    return _normalize_log_weights(
+        _concave_weights(first_slope, raw_decrements), "Log-concave", validate
+    )
+
+
+def _concave_weights(first_slope, raw_decrements):
+    """(rows, K) float64 weights w_1 = 0, w_{k+1} = w_k + s_k with non-increasing s."""
     first = first_slope.to(torch.float64)[:, None]
     decrements = F.softplus(raw_decrements.to(torch.float64)).cumsum(dim=1)
     slopes = torch.cat([first, first - decrements], dim=1)
-    w = torch.cat([slopes.new_zeros(len(slopes), 1), slopes.cumsum(dim=1)], dim=1)
-    return _normalize_log_weights(w, "Log-concave", validate)
+    return torch.cat([slopes.new_zeros(len(slopes), 1), slopes.cumsum(dim=1)], dim=1)
+
+
+def s_concave_log_probs(first_slope, raw_decrements, shape, validate=True):
+    """Return (rows, K) log probabilities of a discrete s-concave distribution, s < 0.
+
+    With w the concave weights of `log_concave_log_probs`, shifted so that
+    max_k w_k = 0, the category weights are
+
+        q_k = (1 + s w_k)^(1/s),    log q_k = log1p(s w_k) / s,
+
+    the Tsallis q-exponential of w. Because s < 0 and w <= 0, 1 + s w >= 1, so
+    every weight is finite and positive. q^s = 1 + s w is convex in k, which is
+    the definition of s-concavity for s < 0. log q is an increasing function of
+    the concave w, so it keeps w's single mode: every distribution is unimodal.
+
+    `shape` is s, a negative scalar or a (rows,) tensor. As s -> 0- the weights
+    tend to exp(w), the log-concave head; more negative s admits heavier,
+    polynomially decaying tails. For each fixed s the head reaches exactly the
+    strictly s-concave distributions on the K ranks, and these classes grow as
+    s decreases.
+    """
+    w = _concave_weights(first_slope, raw_decrements)
+    w = w - w.max(dim=1, keepdim=True).values
+    s = torch.as_tensor(shape, dtype=torch.float64, device=w.device)
+    if validate and not (s < 0).all():
+        raise ValueError("The s-concave shape parameter must be negative.")
+    s = s.reshape(-1, 1) if s.ndim else s
+    return _normalize_log_weights(torch.log1p(s * w) / s, "S-concave", validate)
 
 
 class LogConcaveHead(nn.Module):
@@ -346,13 +380,19 @@ class LogConcaveHead(nn.Module):
     subtracted from successive slopes -- the same output count as the
     continuation and cumulative heads.
 
+    This is the ORD-ACL model of Yamasaki (2022, "Unimodal likelihood models
+    for ordinal data", TMLR) with softplus in place of exp. Both maps are onto
+    (0, inf), so the representable distributions are the same: every strictly
+    log-concave distribution on the K ranks.
+
     The structural assumption is shape, not a link function: the head cannot
     represent a conditionally bimodal outcome, such as polarized ratings, so a
     comparison with the softmax control tests unimodality directly. The family
-    is closed under reversing the category order, and it contains the binomial
-    distributions on the ranks (constant decrements), the unimodal family used
-    by Beckham and Pal. It does not nest proportional odds, whose distributions
-    can be bimodal when adjacent cutpoints are unevenly spaced.
+    is closed under reversing the category order. It contains the binomial and
+    Poisson shapes used by Beckham and Pal; the binomial needs decrements that
+    vary with the rank but not with the input. It does not nest proportional
+    odds, whose distributions can be bimodal when adjacent cutpoints are
+    unevenly spaced.
     """
 
     name = "log_concave"
@@ -368,6 +408,46 @@ class LogConcaveHead(nn.Module):
         return log_concave_log_probs(out[:, 0], out[:, 1:])
 
 
+class SConcaveHead(nn.Module):
+    """A unimodal head with a learned tail index: discrete s-concave distributions.
+
+    The log-concave head generalized by one global shape parameter s < 0: each
+    input gets the weights (1 + s w_k)^(1/s), where w is the input's concave
+    log-concave weight sequence shifted to a maximum of zero. As s -> 0- this
+    is the log-concave head; more negative s allows heavier, polynomially
+    decaying tails, as when a sharp mode coexists with a floor of responses
+    spread over every category. Every distribution stays unimodal.
+
+    s is shared by all inputs, so it describes the outcome rather than a row,
+    like the proportional-odds cutpoints, and is read from `shape`. It is
+    s = -softplus(raw_shape) - 1e-12; the small offset keeps the q-exponential
+    away from its 0/0 limit, and is far below any difference the likelihood can
+    detect. raw_shape is a parameter of the head itself, so it is not
+    weight-decayed. The K-1 per-row outputs are those of the log-concave head.
+    """
+
+    name = "s_concave"
+    _SHAPE_OFFSET = 1e-12
+
+    def __init__(self, in_features, n_classes):
+        super().__init__()
+        self.transform = nn.Linear(in_features, n_classes - 1)
+        # s starts at -softplus(-2), about -0.13: close to log-concave.
+        self.raw_shape = nn.Parameter(torch.tensor(-2.0))
+
+    @property
+    def shape(self):
+        """The fitted shape parameter s < 0, as a detached float64 scalar tensor."""
+        return self._shape().detach()
+
+    def _shape(self):
+        return -F.softplus(self.raw_shape.to(torch.float64)) - self._SHAPE_OFFSET
+
+    def forward(self, features):
+        out = self.transform(features)
+        return s_concave_log_probs(out[:, 0], out[:, 1:], self._shape())
+
+
 HEADS: Mapping[str, type[nn.Module]] = MappingProxyType(
     {
         ProportionalOddsHead.name: ProportionalOddsHead,
@@ -376,6 +456,7 @@ HEADS: Mapping[str, type[nn.Module]] = MappingProxyType(
         FlexibleCumulativeHead.name: FlexibleCumulativeHead,
         AdjacentCategoryHead.name: AdjacentCategoryHead,
         LogConcaveHead.name: LogConcaveHead,
+        SConcaveHead.name: SConcaveHead,
     }
 )
 """Head classes by name. Read-only: an explicit switch, not a plugin registry."""

@@ -1,7 +1,7 @@
 """Neural ordinal regression with interchangeable probability heads and losses.
 
-Six heads (proportional odds, flexible cumulative, continuation ratio, adjacent
-category, log-concave, and an unordered softmax control) share one feature
+Seven heads (proportional odds, flexible cumulative, continuation ratio,
+adjacent category, log-concave, s-concave, and an unordered softmax control) share one feature
 network, training loop, prediction interface, and set of proper scoring rules.
 """
 

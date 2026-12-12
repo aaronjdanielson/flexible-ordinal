@@ -43,7 +43,7 @@ cumulative losses, separate threshold networks, CORN, flexible transformation
 models, adjacent-category models, location-scale models, unimodal and
 log-concave outputs, and softmax models with ordinal scores, together with multiclass and cumulative-binary gradient-boosted baselines.
 We give numerical identities, identification constraints, and the exact mapping
-to the \texttt{flexible-ordinal} Python implementation. Six neural heads and three common losses
+to the \texttt{flexible-ordinal} Python implementation. Seven neural heads and three common losses
 are implemented; remaining extensions are marked as proposals. We document
 prototype GBM behavior separately. This document makes no comparative empirical
 performance claims; findings from the resulting experiments are reported in the
@@ -476,20 +476,32 @@ first slope $s_{i1}$ and raw decrements $r_{ik}$, and sets
  w_{i1}=0,\quad w_{i,k+1}=w_{ik}+s_{ik},\qquad
  \log p_{ik}=w_{ik}-\log\sum_{m=1}^{K}e^{w_{im}}.
 \end{equation}
+This is the ORD-ACL model of Yamasaki \cite{yamasaki2022}, with $\spplus$ in
+place of the exponential map. Both maps are onto $(0,\infty)$, so the two
+parameterizations reach the same set of distributions. Yamasaki characterizes
+that set by non-increasing adjacent ratios $p_{i,k+1}/p_{ik}$, which is
+\eqref{eq:logconcave}, and shows that it contains the binomial. The
+log-concavity framing and the properties below are stated here.
+
 The slopes never increase, so \eqref{eq:logconcave} holds for every parameter
 value, and the slopes are formed as $s_{i1}$ minus a running sum of nonnegative
 terms, which keeps them non-increasing under rounding as well. A log-concave
 sequence is unimodal, with a single mode or two equal adjacent modes and at
 least geometric decay on either side; log-concavity is the discrete analogue of
 the shape constraint studied in log-concave density estimation
-\cite{samworth2018}. It is stronger than the unimodality imposed by architectures
-such as \cite{cardoso2023}.
+\cite{samworth2018}. Without covariates, the discrete log-concave
+maximum-likelihood estimator \cite{balabdaoui2013} targets the same class and
+also writes the log probabilities as a sum of negative slope changes. The
+condition is stronger than the unimodality imposed by architectures such as
+\cite{cardoso2023,dey2023}.
 
 Three properties locate the head among the others. First, the binomial
 distribution \eqref{eq:binomial} is log-concave, and it is the special case with
-$s_{i1}=\log(K-1)+\logit\pi_i$ and constant decrements
-$\log\{(K-k+1)k/((k-1)(K-k))\}$ for $k=2,\ldots,K-1$; the binomial head is
-therefore a restriction of this one. Second, the family is closed under
+$s_{i1}=\log(K-1)+\logit\pi_i$ and decrements
+$\log\{(K-k+1)k/((k-1)(K-k))\}$ for $k=2,\ldots,K-1$. These vary with $k$ but
+not with $x_i$ or $\pi_i$, so the binomial head is a restriction of this one;
+so are the Poisson head and the tempered versions of both. Decrements equal for
+every $k$ give a discrete normal shape instead. Second, the family is closed under
 reversing the category order, so a reversed-order control changes the
 parameterization but not the set of representable distributions. Third, it does not
 nest PO: in the $K=3$ example above, $p_2<p_1=p_3$ for small $\delta$, which
@@ -499,6 +511,35 @@ softmax tests unimodality directly. The head cannot represent conditionally
 bimodal outcomes, such as polarized ratings; that is the assumption under test.
 It uses the same number of outputs per row as the continuation and flexible
 cumulative heads.
+
+\subsection{S-concave outputs: a learned tail index}
+\label{sec:sconcave}
+Log-concavity forces at least geometric decay away from the mode. The
+implemented \texttt{s\_concave} head relaxes this by one global parameter
+$\gamma<0$, the $s$ of $s$-concavity \cite{hanwellner2016}, written $\gamma$
+here because $s_{ik}$ names the slopes. With $w_{ik}$ as in
+Section~\ref{sec:logconcave}, shifted so that $\max_k w_{ik}=0$,
+\begin{equation}
+ \log q_{ik}=\gamma^{-1}\log\left(1+\gamma\,w_{ik}\right),\qquad
+ p_{ik}=q_{ik}\Big/\sum_{m=1}^{K}q_{im}.
+ \label{eq:sconcave}
+\end{equation}
+Because $\gamma<0$ and $w_{ik}\le 0$, every weight is finite and positive, and
+$p_{ik}^{\gamma}\propto 1+\gamma w_{ik}$ is convex in $k$, which is
+$\gamma$-concavity. $\log q_{ik}$ is increasing in $w_{ik}$, so each
+distribution keeps the single mode of $w_i$. As $\gamma\to0$, $q_{ik}\to
+e^{w_{ik}}$ and the head becomes the log-concave head. For fixed $\gamma$ the
+head reaches exactly the strictly $\gamma$-concave distributions, and these
+classes grow as $\gamma$ decreases. Their union contains every strictly
+unimodal distribution, but shapes far from log-concave require very negative
+$\gamma$ and very large outputs, so in practice the head adds polynomial tails
+rather than arbitrary unimodal shapes. $\gamma$ is shared by all rows, is not
+weight-decayed, and is weakly identified when the data are nearly log-concave.
+The map $(1+\gamma w)^{1/\gamma}$ is the Tsallis $q$-exponential, which also
+underlies heavy-tailed nominal losses \cite{ding2010,amid2019}. Continuous
+$s$-concave estimation \cite{seregin2010,koenker2010,hanwellner2016} has no
+covariates and a fixed $s$. We have not found a covariate-dependent discrete
+$s$-concave likelihood for ordered categories in prior work.
 
 \subsection{Softmax with an ordinal loss}
 An unrestricted neural categorical head is
@@ -629,7 +670,8 @@ Separate thresholds & Separate cumulative logits; possible crossings & Cumulativ
 CORN-style head & Conditional continuation factorization & Categorical NLL \\
 Flexible cumulative head & Input-dependent ordered transformation & Categorical NLL \\
 Adjacent-category head & Scalar score on adjacent log odds; free intercepts & Categorical NLL \\
-Log-concave head & Unimodal, input-dependent log-concave shape & Categorical NLL \\
+Log-concave head (ORD-ACL) & Unimodal, input-dependent log-concave shape & Categorical NLL \\
+S-concave head & Log-concave head with one global tail index & Categorical NLL \\
 Location-scale (proposed) & Two shared functions; global cutpoints & Categorical NLL \\
 Binomial (special case) & Unimodal parametric shape; restriction of log-concave & Categorical NLL \\
 Softmax head & Unrestricted category logits & NLL, cumulative BCE, or RPS \\
@@ -645,7 +687,7 @@ that produce valid category probabilities enter the common prediction API.}
 With unrestricted functions, a valid cumulative head, a continuation head, and
 softmax all describe the interior of the same categorical simplex. Finite
 networks can nevertheless differ in approximation, regularization, and
-optimization. PO, adjacent-category, log-concave, and binomial heads impose
+optimization. PO, adjacent-category, log-concave, s-concave, and binomial heads impose
 stronger restrictions. Ordered
 labels alone do not imply that a strong restriction is appropriate.
 
@@ -749,13 +791,15 @@ log probabilities, with one training loop.
  the conditional-subset loss and gradients, arbitrary positive probability
  reconstruction, binary reductions, PO nesting, extreme-value arithmetic,
  all three training objectives, and save/load prediction recovery.
- \item \textbf{Implemented restricted heads.} The names \texttt{adjacent} and
- \texttt{log\_concave} select the heads of Sections~\ref{sec:adjacent} and
- \ref{sec:logconcave}. Focused checks verify the adjacent log-odds identity and
- stochastic ordering in the score, log-concavity and unimodality at extreme
- parameter values, exact reconstruction of strictly log-concave distributions,
- the binomial special case, closure under reversal, and save/load recovery.
- Neither head was part of the reported benchmark.
+ \item \textbf{Implemented restricted heads.} The names \texttt{adjacent},
+ \texttt{log\_concave}, and \texttt{s\_concave} select the heads of
+ Sections~\ref{sec:adjacent}, \ref{sec:logconcave}, and \ref{sec:sconcave}.
+ Focused checks verify the adjacent log-odds identity and stochastic ordering
+ in the score, log-concavity, $\gamma$-concavity and unimodality at extreme
+ parameter values, exact reconstruction of strictly log-concave and strictly
+ $\gamma$-concave distributions, the log-concave limit, the binomial special
+ case, closure under reversal, and save/load recovery. None of these heads was
+ part of the reported benchmark.
  \item \textbf{GBM baselines.} Document multiclass and Frank--Hall fits as
  separate backends. They now predict new rows and validate their labels and
  settings; serialization and the repair/selection policy remain open before
@@ -768,7 +812,7 @@ log probabilities, with one training loop.
  quantities; early stopping does not prove numerical or statistical convergence.
  \item \textbf{Proposed heads.} Identified location--scale and ordered-probit
  variants remain extensions; a binomial head is available as the
- constant-output restriction of the log-concave head. Bayesian inference and group
+ restriction of the log-concave head to input-independent decrements. Bayesian inference and group
  dependence require additional modeling beyond a new output head.
 \end{enumerate}
 
@@ -823,9 +867,59 @@ A. Agresti (2010).
 \href{https://doi.org/10.1002/9780470594001}{doi:10.1002/9780470594001}.
 
 \bibitem{cardoso2023}
-J. S. Cardoso, R. Cruz, and T. Albuquerque (2023).
+J. S. Cardoso, R. Cruz, and T. Albuquerque (2025).
 \emph{Unimodal distributions for ordinal regression}.
+IEEE Transactions on Artificial Intelligence, 6(9), 2498--2509.
+\href{https://doi.org/10.1109/TAI.2025.3549740}{doi:10.1109/TAI.2025.3549740};
 \href{https://arxiv.org/abs/2303.04547}{arXiv:2303.04547}.
+
+\bibitem{yamasaki2022}
+R. Yamasaki (2022).
+\emph{Unimodal likelihood models for ordinal data}.
+Transactions on Machine Learning Research.
+\href{https://openreview.net/forum?id=1l0sClLiPc}{OpenReview:1l0sClLiPc}.
+
+\bibitem{dey2023}
+P. Dey, S. Merugu, and S. Kaveri (2023).
+\emph{Conformal prediction sets for ordinal classification}.
+Advances in Neural Information Processing Systems 36.
+\href{https://proceedings.neurips.cc/paper_files/paper/2023/hash/029f699912bf3db747fe110948cc6169-Abstract.html}{Paper}.
+
+\bibitem{balabdaoui2013}
+F. Balabdaoui, H. Jankowski, K. Rufibach, and M. Pavlides (2013).
+\emph{Asymptotics of the discrete log-concave maximum likelihood estimator and
+related applications}. Journal of the Royal Statistical Society, Series B.
+\href{https://arxiv.org/abs/1107.3904}{arXiv:1107.3904}.
+
+\bibitem{hanwellner2016}
+Q. Han and J. A. Wellner (2016).
+\emph{Approximation and estimation of s-concave densities via R\'enyi
+divergences}. The Annals of Statistics, 44(3), 1332--1359.
+\href{https://doi.org/10.1214/15-AOS1408}{doi:10.1214/15-AOS1408}.
+
+\bibitem{seregin2010}
+A. Seregin and J. A. Wellner (2010).
+\emph{Nonparametric estimation of multivariate convex-transformed densities}.
+The Annals of Statistics, 38(6), 3751--3781.
+\href{https://doi.org/10.1214/10-AOS840}{doi:10.1214/10-AOS840}.
+
+\bibitem{koenker2010}
+R. Koenker and I. Mizera (2010).
+\emph{Quasi-concave density estimation}.
+The Annals of Statistics, 38(5), 2998--3027.
+\href{https://doi.org/10.1214/10-AOS814}{doi:10.1214/10-AOS814}.
+
+\bibitem{ding2010}
+N. Ding and S. V. N. Vishwanathan (2010).
+\emph{t-logistic regression}.
+Advances in Neural Information Processing Systems 23.
+\href{https://papers.nips.cc/paper_files/paper/2010/hash/96da2f590cd7246bbde0051047b0d6f7-Abstract.html}{Paper}.
+
+\bibitem{amid2019}
+E. Amid, M. K. Warmuth, R. Anil, and T. Koren (2019).
+\emph{Robust bi-tempered logistic loss based on Bregman divergences}.
+Advances in Neural Information Processing Systems 32.
+\href{https://arxiv.org/abs/1906.03361}{arXiv:1906.03361}.
 
 \bibitem{samworth2018}
 R. J. Samworth (2018).

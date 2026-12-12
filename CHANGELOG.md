@@ -35,10 +35,18 @@ change the API).
   adjacent odds), the third classical ordinal family beside the cumulative and
   continuation-ratio models.
 - `log_concave` head: every conditional category distribution is discrete
-  log-concave, hence unimodal, with an input-dependent shape. It contains the
-  binomial family as the constant-output special case and is closed under
+  log-concave, hence unimodal, with an input-dependent shape. It is Yamasaki's
+  (2022) ORD-ACL model with softplus in place of exp. It contains the binomial
+  family (with decrements that do not depend on the input) and is closed under
   reversing the category order.
-- Both new heads are in the `benchmarks/compare.py` configurations.
+- `s_concave` head: the log-concave head with one learned global shape
+  parameter `head.shape` < 0. Category weights are the Tsallis q-exponential
+  (1 + s w)^(1/s) of a concave sequence, so every distribution is discrete
+  s-concave and unimodal, with tails that can be heavier than log-concave. It
+  tends to the log-concave head as s -> 0.
+- The new heads are in the `benchmarks/compare.py` configurations.
+- `benchmarks/simulate.py`: a known-probability simulation over 11 conditional
+  shapes, scoring each head by its expected KL divergence from the truth.
 - `FitResult.stop_reason` (`"patience"` or `"max_epochs"`) and
   `FitResult.epochs_run`.
 - Top-level exports `calibration`, `score_predictions`, and `__version__`.

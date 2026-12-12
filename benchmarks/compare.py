@@ -45,6 +45,8 @@ CONFIGURATIONS = [
     ("adjacent", "nll"),
     # Log-concave, hence unimodal, category distributions for every input.
     ("log_concave", "nll"),
+    # The log-concave head with one learned tail index: heavier-tailed unimodal.
+    ("s_concave", "nll"),
     # Gradient-boosted competitors on the same splits and metrics. "ordinal" is
     # the Frank-Hall decomposition into K-1 binary classifiers, which is
     # order-dependent; "multiclass" is a plain classifier and is order-invariant.

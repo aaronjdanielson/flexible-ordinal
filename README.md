@@ -9,15 +9,16 @@
 Ordered outcomes such as ratings, severity grades, and quality scores carry
 information that a multiclass classifier ignores. `flexible-ordinal` fits neural
 models that use the category order, and makes it straightforward to measure
-whether the order helps. Six probability heads share one feature network,
+whether the order helps. Seven probability heads share one feature network,
 training loop, prediction interface, and set of evaluation metrics. The head
 determines the probability model; the loss determines how that model is fitted;
 the two are chosen independently.
 
-- **Six probability heads**: the three classical ordinal families (cumulative
+- **Seven probability heads**: the three classical ordinal families (cumulative
   proportional odds, CORN-style continuation, and adjacent-category), an
-  ONTRAM-style flexible cumulative model, a log-concave head whose distributions
-  are unimodal by construction, and an unrestricted softmax control.
+  ONTRAM-style flexible cumulative model, two heads whose distributions are
+  unimodal by construction (log-concave, and s-concave with a learned tail
+  index), and an unrestricted softmax control.
 - **Three training losses**: categorical NLL, cumulative binary cross-entropy
   (CORAL-style), and the ranked probability score. Every head supports every
   loss, and checkpoints are always selected by validation NLL.
@@ -37,12 +38,14 @@ flowchart LR
     F --> CO["continuation"]
     F --> AD["adjacent"]
     F --> LC["log_concave"]
+    F --> SC["s_concave"]
     F --> SM["softmax"]
     PO --> P["Category log probabilities<br/>(n × K)"]
     CU --> P
     CO --> P
     AD --> P
     LC --> P
+    SC --> P
     SM --> P
     P --> L1["loss: nll"]
     P --> L2["loss: cumulative_bce"]
@@ -107,7 +110,8 @@ Choose the probability model with `head=` and the training objective with `loss=
 | `cumulative` | Transformation model with an input-dependent first threshold and positive input-dependent gaps | Cumulative probabilities cannot cross | ONTRAM ([Kook et al., 2021](https://arxiv.org/abs/2010.08376v4)) |
 | `continuation` | Sequence of conditional continuation probabilities | Category probabilities follow a sequential factorization | CORN ([Shi, Cao and Raschka, 2023](https://arxiv.org/abs/2111.08851)) |
 | `adjacent` | Adjacent-category logits with a shared nonlinear score | All adjacent-category log odds share the same covariate effect | Adjacent-category logit model ([Agresti, 2010](https://doi.org/10.1002/9780470594001)) |
-| `log_concave` | Category log probabilities concave in the rank, with input-dependent shape | Every conditional distribution is unimodal | New in this package; contains the binomial family ([Beckham and Pal, 2017](https://arxiv.org/abs/1705.05278)) |
+| `log_concave` | Category log probabilities concave in the rank, with input-dependent shape | Every conditional distribution is unimodal | ORD-ACL ([Yamasaki, 2022](https://openreview.net/forum?id=1l0sClLiPc)), with softplus in place of exp; contains the binomial and Poisson heads of [Beckham and Pal (2017)](https://arxiv.org/abs/1705.05278) |
+| `s_concave` | The log-concave head with one learned tail index $\gamma<0$: weights $(1+\gamma w_k)^{1/\gamma}$ for a concave $w$ | Every conditional distribution is unimodal; tails may be heavier than log-concave | Discrete s-concavity ([Han and Wellner, 2016](https://doi.org/10.1214/15-AOS1408)) as an ordinal likelihood; nests `log_concave` as $\gamma\to 0$ |
 | `softmax` | Multiclass logits normalized by softmax | No explicit ordering constraint | Multiclass control |
 
 | `loss=` | Per-observation objective |
@@ -216,8 +220,9 @@ gradient-boosting baselines are covered in
 ## Roadmap
 
 - Additional heads that test specific structural assumptions: location–scale and
-  ordered probit. (A binomial head is the special case of `log_concave` with
-  constant outputs.)
+  ordered probit. (A binomial head needs no separate implementation: it is the
+  special case of `log_concave` whose decrements are fixed and do not depend on
+  the input.)
 - Conformal prediction sets: contiguous ranges of categories with a
   finite-sample coverage guarantee, computed from any head's probabilities.
 - A known-probability simulation study with paired category-order controls,

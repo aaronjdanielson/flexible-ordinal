@@ -111,9 +111,10 @@ convergence. These fits are not MCMC chains and have no burn-in period.
 ## Optimizer and regularization
 
 The optimizer is Adam. Weight decay applies to the network parameters, excluding
-a head's input-independent parameters: the proportional-odds cutpoint gaps and
-the adjacent-category intercepts. Decaying those would shrink the fitted
-distribution toward evenly spaced cutpoints or equal adjacent odds. The
+a head's input-independent parameters: the proportional-odds cutpoint gaps,
+the adjacent-category intercepts, and the s-concave shape parameter. Decaying
+those would shrink the fitted distribution toward evenly spaced cutpoints, equal
+adjacent odds, or a particular tail index. The
 cumulative head's gap-generating network weights are penalized. Equal numerical weight decay
 therefore need not induce equivalent regularization across heads or loss scales.
 

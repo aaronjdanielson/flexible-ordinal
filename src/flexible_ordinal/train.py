@@ -102,7 +102,7 @@ def fit(
         never their numeric spacing.
     head : str, default "proportional_odds"
         Probability model: "proportional_odds", "cumulative", "continuation",
-        "adjacent", "log_concave", or "softmax"; see `HEADS`.
+        "adjacent", "log_concave", "s_concave", or "softmax"; see `HEADS`.
     loss : {"nll", "cumulative_bce", "rps"}
         Training objective; see `LOSSES`.
     head_options : mapping, optional
@@ -118,7 +118,7 @@ def fit(
     weight_decay : float, default 1e-4
         Adam weight decay on the network weights, excluding input-independent
         head parameters (proportional-odds cutpoint gaps, adjacent-category
-        intercepts).
+        intercepts, the s-concave shape).
     patience : int, default 20
         Stop after this many consecutive epochs without a validation-NLL
         improvement larger than `min_delta`.
@@ -259,11 +259,12 @@ def _parameter_groups(model: OrdinalModel, weight_decay: float) -> list[dict]:
     """Adam groups: weight decay on the network, never on a head's global parameters.
 
     A head's own parameters, as opposed to those of its layers, do not depend on
-    the input: the proportional-odds cutpoint gaps and the adjacent-category
-    intercepts. Decaying them would shrink the fitted distribution toward evenly
-    spaced cutpoints or equal adjacent odds, a prior on the outcome distribution
-    rather than a penalty on network complexity. Heads without such parameters
-    contribute an empty undecayed group.
+    the input: the proportional-odds cutpoint gaps, the adjacent-category
+    intercepts, and the s-concave shape parameter. Decaying them would shrink
+    the fitted distribution toward evenly spaced cutpoints, equal adjacent odds,
+    or a particular tail index: a prior on the outcome distribution rather than
+    a penalty on network complexity. Heads without such parameters contribute
+    an empty undecayed group.
     """
     global_params = list(model.head.parameters(recurse=False))
     global_ids = {id(parameter) for parameter in global_params}

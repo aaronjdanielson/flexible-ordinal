@@ -33,6 +33,7 @@ Pass one of these names as `head=` to `fit()`.
 | `continuation` | `ContinuationHead` | Sequence of conditional continuation probabilities | Category probabilities follow a sequential factorization | CORN-style |
 | `adjacent` | `AdjacentCategoryHead` | Adjacent-category logits with a shared nonlinear score and global intercepts | All adjacent-category log odds share the same covariate effect | — |
 | `log_concave` | `LogConcaveHead` | Category log probabilities concave in the rank, with input-dependent shape | Every conditional distribution is unimodal (log-concave) | — |
+| `s_concave` | `SConcaveHead` | The log-concave head with one learned tail index | Every conditional distribution is unimodal (s-concave) | — |
 | `softmax` | `SoftmaxHead` | Multiclass logits normalized by softmax | No explicit ordering constraint | softmax |
 
 `flexible_ordinal.HEADS` maps each name to its class.
@@ -130,6 +131,13 @@ w_1=0,\quad w_{k+1}=w_k+s_k,\qquad
 \log p_k(x)=w_k-\log\sum_{m}e^{w_m}.
 $$
 
+This is the ORD-ACL model of [Yamasaki (2022)](https://openreview.net/forum?id=1l0sClLiPc),
+with softplus in place of the exponential map. Both maps are onto $(0,\infty)$,
+so the two parameterizations reach the same distributions: every strictly
+log-concave distribution on the $K$ ranks. Yamasaki characterizes them by
+non-increasing ratios $p_{k+1}/p_k$, which is the same condition; this package
+states it as log-concavity.
+
 The slopes never increase, so log-concavity holds for every parameter value, and
 a log-concave sequence is unimodal: each conditional distribution has a single
 mode (or two equal adjacent ones) and decays at least geometrically on either
@@ -139,8 +147,12 @@ function:
 - It cannot represent a conditionally bimodal outcome, such as polarized ratings
   with mass at both ends. Comparing it with the `softmax` control on validation
   NLL tests unimodality directly.
-- The binomial distributions on the ranks are the special case with constant
-  outputs, so a binomial head is a restricted version of this one.
+- The binomial distributions on the ranks are the special case with
+  $s_1=\log(K-1)+\operatorname{logit}\pi$ and decrements
+  $\log\{(K-k+1)k/((k-1)(K-k))\}$. These decrements vary with $k$ but not with
+  $x$ or $\pi$, so a binomial head is a restricted version of this one.
+  Decrements that are equal for every $k$ give a discrete normal shape
+  instead, with log probabilities quadratic in the rank.
 - The family is closed under reversing the category order.
 - It does not nest proportional odds, whose distributions can be bimodal when
   adjacent cutpoints are unevenly spaced, so the two heads are not ordered by
@@ -148,6 +160,42 @@ function:
 
 It uses the same number of outputs per row as the continuation and cumulative
 heads.
+
+### S-concave (unimodal with a learned tail index)
+
+The s-concave head relaxes log-concavity by one global parameter. It builds the
+same concave sequence $w_k(x)$ as the log-concave head, shifts it so that
+$\max_k w_k(x)=0$, and sets
+
+$$
+q_k(x)=\left(1+\gamma\,w_k(x)\right)^{1/\gamma},\qquad
+p_k(x)=q_k(x)\Big/\sum_m q_m(x),\qquad \gamma<0.
+$$
+
+The shape parameter $\gamma$ is the $s$ of s-concavity, written $\gamma$ here
+because $s_k$ already names the slopes. It is shared by every input, learned
+with the network, read from `model.head.shape`, and not weight-decayed. The map
+$(1+\gamma w)^{1/\gamma}$ is the Tsallis $q$-exponential, the same deformation
+of $\exp$ used by the $t$-logistic and bi-tempered losses.
+
+- **Shape guarantee.** $p_k^{\gamma}$ is convex in $k$, which is the definition
+  of s-concavity for $\gamma<0$, and every distribution is unimodal.
+- **Nesting.** As $\gamma\to 0$ the weights tend to $e^{w_k}$, the log-concave
+  head. For a fixed $\gamma$, the head reaches exactly the strictly
+  $\gamma$-concave distributions, and these classes grow as $\gamma$
+  decreases. A smaller $\gamma$ allows tails that decay polynomially rather
+  than geometrically, such as a sharp mode with a floor of responses spread
+  over every category.
+- **Practical reach.** Every strictly unimodal distribution is $\gamma$-concave
+  for some $\gamma$. Shapes far from log-concave, however, need very negative
+  $\gamma$ and very large network outputs, so the head is best read as
+  log-concave with heavier tails, not as an unrestricted unimodal model.
+  $\gamma$ also trades off partly against the scale of $w$, so it is only weakly
+  identified when the data are close to log-concave.
+- Like the log-concave head, it is closed under reversing the category order
+  and cannot represent a polarized or bimodal outcome.
+
+The head uses $K-1$ outputs per row plus the single global $\gamma$.
 
 ### Softmax
 
@@ -157,7 +205,7 @@ evaluation.
 
 ## Training objectives
 
-Pass one of these names as `loss=` to `fit()`. All six heads support all three
+Pass one of these names as `loss=` to `fit()`. All seven heads support all three
 losses. `flexible_ordinal.LOSSES` maps each name to its function.
 
 | `loss=` | Per-observation objective |
@@ -196,12 +244,35 @@ the original papers.
 - **Adjacent-category logit models** ([Agresti, 2010](https://doi.org/10.1002/9780470594001),
   *Analysis of Ordinal Categorical Data*). The adjacent head is the classical
   model with parallel effects, with a neural score in place of a linear predictor.
+- **ORD-ACL** ([Yamasaki, 2022](https://openreview.net/forum?id=1l0sClLiPc),
+  *Unimodal likelihood models for ordinal data*, TMLR). The log-concave head is
+  ORD-ACL with softplus in place of exp. Yamasaki shows that the model reaches
+  exactly the distributions with non-increasing adjacent ratios and that it
+  contains the binomial. The log-concavity framing, closure under order
+  reversal, and non-nesting of proportional odds are stated here.
 - **Unimodal deep ordinal models.** [Beckham and Pal (2017)](https://arxiv.org/abs/1705.05278)
-  use one-parameter binomial and Poisson outputs, which the log-concave head
-  contains (binomial) or approximates; [Cardoso, Cruz and Albuquerque (2023)](https://arxiv.org/abs/2303.04547)
-  constrain outputs to be unimodal, a weaker condition than log-concavity. The
-  log-concave head draws on the statistics of log-concave estimation
-  ([Samworth, 2018](https://doi.org/10.1214/18-STS666)).
+  use one-parameter binomial and Poisson outputs, with an optional temperature.
+  Both are log-concave, so the log-concave head contains them.
+  [Cardoso, Cruz and Albuquerque (2025)](https://doi.org/10.1109/TAI.2025.3549740) and
+  COPOC ([Dey, Merugu and Kaveri, 2023](https://proceedings.neurips.cc/paper_files/paper/2023/hash/029f699912bf3db747fe110948cc6169-Abstract.html))
+  constrain outputs to be unimodal, which is weaker than log-concavity.
+- **Discrete log-concave estimation.** Without covariates, the same class of
+  distributions is the target of the discrete log-concave maximum-likelihood
+  estimator ([Balabdaoui, Jankowski, Rufibach and Pavlides, 2013](https://arxiv.org/abs/1107.3904)).
+  That estimator also writes the log probabilities as a sum of negative slope
+  changes. See [Samworth (2018)](https://doi.org/10.1214/18-STS666) for a review
+  of log-concave estimation.
+- **s-concave estimation and deformed exponentials.** s-concave densities are
+  studied without covariates and with a fixed $s$ in continuous statistics
+  ([Seregin and Wellner, 2010](https://doi.org/10.1214/10-AOS840);
+  [Koenker and Mizera, 2010](https://doi.org/10.1214/10-AOS814);
+  [Han and Wellner, 2016](https://doi.org/10.1214/15-AOS1408)). The same
+  $q$-exponential appears in nominal classification losses with heavier tails
+  ([Ding and Vishwanathan, 2010](https://papers.nips.cc/paper_files/paper/2010/hash/96da2f590cd7246bbde0051047b0d6f7-Abstract.html);
+  [Amid, Warmuth, Anil and Koren, 2019](https://arxiv.org/abs/1906.03361)). The
+  `s_concave` head combines these as a covariate-dependent likelihood on ordered
+  categories, with $\gamma$ learned. We have not found that combination
+  published, but every ingredient is.
 - **Non-proportional odds.** N3POM ([Okuno and Harada, 2023](https://arxiv.org/abs/2303.17823))
   learns threshold-varying coefficient functions, a related way of relaxing
   proportional odds to the cumulative head.
