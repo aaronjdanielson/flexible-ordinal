@@ -22,6 +22,7 @@ import numpy as np
 import torch
 from numpy.typing import ArrayLike
 
+from ._encoder import Encoder
 from .data import Label, class_order, feature_matrix, feature_names, features, labels, weights
 from .datasets import stratified_split
 from .evaluate import score_predictions
@@ -70,6 +71,10 @@ class OrdinalClassifier:
         All categories, from lowest to highest. Without it, integer labels are
         ordered numerically and an ordered pandas Categorical by its categories;
         any other labels need an explicit order.
+    encoder : torch.nn.Module or callable, optional
+        Replace the MLP with a module template or a factory accepting the input
+        width after embeddings. Each candidate trains its own copy or fresh
+        factory result. The output must be a floating matrix with one row per input.
     hidden_dims : int or sequence of int, default (32, 32)
         Per-layer widths, or one width to repeat. An empty tuple skips hidden layers.
     n_layers : int, optional
@@ -141,6 +146,8 @@ class OrdinalClassifier:
         ``valid_nll``, ``best_epoch``, ``epochs_run``, and ``stop_reason``. A
         ``"max_epochs"`` stop means validation NLL was still improving when the
         epoch limit ended training; `fit` then issues a `ConvergenceWarning`.
+    encoder_ : torch.nn.Module
+        Selected feature network, including any trained custom module.
     predictor_ : Predictor
         The fitted model, for `save`, `evaluate`, and `calibration`.
     history_ : list of dict
@@ -168,6 +175,7 @@ class OrdinalClassifier:
         head: str | Sequence[str] = "proportional_odds",
         loss: str = "nll",
         classes: Sequence[Label] | None = None,
+        encoder: Encoder | None = None,
         hidden_dims: Sequence[int] | int = (32, 32),
         n_layers: int | None = None,
         normalization: str | None = None,
@@ -195,6 +203,7 @@ class OrdinalClassifier:
         self.head = head
         self.loss = loss
         self.classes = classes
+        self.encoder = encoder
         self.hidden_dims = hidden_dims
         self.n_layers = n_layers
         self.normalization = normalization
@@ -358,6 +367,7 @@ class OrdinalClassifier:
             "loss": self.loss,
             "head_options": self.head_options,
             "frequency_init": self.frequency_init,
+            "encoder": self.encoder,
             "hidden_dims": self.hidden_dims,
             "n_layers": self.n_layers,
             "normalization": self.normalization,
@@ -424,6 +434,11 @@ class OrdinalClassifier:
         self.stop_reason_ = result.stop_reason
         return self
 
+    @property
+    def encoder_(self) -> torch.nn.Module:
+        """The fitted feature module of the selected head."""
+        return self.predictor_.model.feature_net
+
     # -- prediction ------------------------------------------------------------
 
     def predict(self, X: ArrayLike, rule: Literal["mode", "median"] = "mode") -> np.ndarray:
@@ -480,7 +495,7 @@ class OrdinalClassifier:
                 f"This {type(self).__name__} is not fitted yet; call fit before predicting."
             )
         self._check_feature_names(X, getattr(self, "feature_names_in_", None))
-        if self.predictor_.encoder is not None:
+        if self.predictor_.categories is not None:
             return self.predictor_, X
         rows = features(X, name="X").numpy()
         if rows.shape[1] != self.n_features_in_:

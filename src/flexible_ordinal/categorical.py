@@ -83,7 +83,7 @@ def prepare_inputs(
     if categorical_features is not None and not isinstance(categorical_features, Mapping):
         raise ValueError("categorical_features must map columns to embedding widths.")
     names = feature_names(X_train)
-    encoder = None
+    categories = None
     if categorical_features:
         train = feature_matrix(X_train, "X_train", mixed=True)
         widths: dict[int, int] = {}
@@ -97,22 +97,22 @@ def prepare_inputs(
             widths[col] = int(width)
             levels = dict.fromkeys(_category(v, col, "X_train") for v in train[:, col])
             codes[col] = {v: i for i, v in enumerate(levels)}
-        encoder = CategoryEncoder(train.shape[1], names, widths, codes)
-        X = encoder.transform(train, "X_train")
-        V = encoder.transform(X_valid, "X_valid")
+        categories = CategoryEncoder(train.shape[1], names, widths, codes)
+        X = categories.transform(train, "X_train")
+        V = categories.transform(X_valid, "X_valid")
     else:
         X = features(X_train, name="X_train")
         if names is not None and feature_gates is not False:
             # A named gate must continue to act on its intended numeric column
             # when the predictor is saved and later used without the estimator.
-            encoder = CategoryEncoder(X.shape[1], names, {}, {})
-            V = encoder.transform(X_valid, "X_valid")
+            categories = CategoryEncoder(X.shape[1], names, {}, {})
+            V = categories.transform(X_valid, "X_valid")
         else:
             V = features(X_valid, X.shape[1], name="X_valid")
 
     if isinstance(feature_gates, bool):
-        return X, V, encoder, feature_gates
+        return X, V, categories, feature_gates
     if isinstance(feature_gates, str) or not isinstance(feature_gates, (Sequence, np.ndarray)):
         raise ValueError("feature_gates must be a boolean or a sequence of columns.")
     gates = tuple(_column(key, names, X.shape[1], "feature_gates") for key in feature_gates)
-    return X, V, encoder, gates
+    return X, V, categories, gates

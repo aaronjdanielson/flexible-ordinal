@@ -15,7 +15,7 @@ flowchart LR
     C["Categorical inputs"] --> E["Learned embeddings"]
     S --> G["Optional feature gates"]
     E --> G
-    G --> F["Shared MLP"]
+    G --> F["Built-in MLP or custom encoder"]
     F --> PO["proportional_odds"]
     F --> CU["cumulative"]
     F --> CO["continuation"]
@@ -42,9 +42,10 @@ optionally standardizes numeric columns. A selected input $j$ with scalar
 or vector representation $z_j$ receives a learned gate
 $\sigma(a_j)z_j$, with $a_j$ initialized at zero. Ungated inputs pass through
 unchanged. The model concatenates the results in input column order and
-applies the shared hidden layers before the chosen head.
+passes them through the built-in MLP or a [custom PyTorch encoder](user-guide.md#using-a-custom-pytorch-encoder).
+The chosen head maps the resulting feature vector to category log probabilities.
 
-With `residual=True`, hidden layer $\ell$ computes
+With `residual=True`, hidden layer $\ell$ of the built-in MLP computes
 
 $$
 h_{\ell+1} = S_\ell h_\ell + F_\ell(h_\ell).

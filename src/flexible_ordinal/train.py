@@ -18,6 +18,7 @@ from numpy.typing import ArrayLike
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
+from ._encoder import Encoder
 from .categorical import prepare_inputs
 from .data import Label, class_order, labels, weights
 from .heads import ProportionalOddsHead
@@ -101,6 +102,7 @@ def fit(
     loss: str = "nll",
     head_options: Mapping[str, Any] | None = None,
     frequency_init: bool = True,
+    encoder: Encoder | None = None,
     hidden_dims: Sequence[int] | int = (32, 32),
     n_layers: int | None = None,
     normalization: str | None = None,
@@ -157,6 +159,10 @@ def fit(
         (weighted when `sample_weight` is given), so the initial model predicts
         the marginal distribution for every row. False keeps PyTorch's random
         score layer and evenly spaced cutpoints. Other heads ignore it.
+    encoder : torch.nn.Module or callable, optional
+        Replace the MLP with a copy of this module or a fresh module built by
+        calling encoder(input_width) after the optional embeddings and gates.
+        It must return a floating matrix with one fixed-width vector per row.
     hidden_dims : sequence of int or int, default (32, 32)
         Widths of the hidden layers. An integer specifies a common width.
         Use ``()`` to apply the head directly to the encoded features.
@@ -256,7 +262,7 @@ def fit(
         raise ValueError("frequency_init must be True or False.")
     objective = make_loss(loss)
     classes = class_order(classes)
-    X, V, encoder, gates = prepare_inputs(X_train, X_valid, categorical_features, feature_gates)
+    X, V, categories, gates = prepare_inputs(X_train, X_valid, categorical_features, feature_gates)
     y = labels(y_train, classes, len(X), name="y_train")
     v = labels(y_valid, classes, len(V), name="y_valid")
     w = None if sample_weight is None else weights(sample_weight, len(X))
@@ -287,9 +293,13 @@ def fit(
         dropout=dropout,
         residual=residual,
         feature_gates=gates,
-        embeddings=encoder.embeddings if encoder is not None else None,
+        encoder=encoder,
+        embeddings=categories.embeddings if categories is not None else None,
     )
-    batch_norm = model.normalization == "batchnorm"
+    batch_norm = any(
+        isinstance(layer, torch.nn.modules.batchnorm._BatchNorm)
+        for layer in model.feature_net.modules()
+    )
     if batch_norm and batch_size == 1:
         raise ValueError("batchnorm requires batch_size >= 2 during training.")
     merge_singleton = batch_norm and len(X) % batch_size == 1
@@ -417,7 +427,7 @@ def fit(
         )
     model.load_state_dict(best_state)
     return FitResult(
-        Predictor(model, classes, encoder),
+        Predictor(model, classes, categories),
         history,
         best_epoch,
         head,

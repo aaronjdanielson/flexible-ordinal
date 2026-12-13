@@ -76,6 +76,7 @@ Package modules live in `src/flexible_ordinal/`.
 | --- | --- |
 | `model.py` | Shared feature network, scaling buffers, and selected head |
 | `mlp.py` | Configurable hidden layers and feature network settings |
+| `_encoder.py` | Custom module construction, output validation and checkpoint layout |
 | `categorical.py` | Predictor vocabularies and encoding of mixed numeric and categorical inputs |
 | `heads.py` | Seven probability parameterizations and normalization checks |
 | `losses.py` | NLL, cumulative BCE, and normalized RPS |

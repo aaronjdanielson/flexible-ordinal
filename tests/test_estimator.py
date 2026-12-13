@@ -178,8 +178,8 @@ def test_get_params_and_set_params_round_trip():
     params = model.get_params()
     assert params["head"] == "adjacent" and params["epochs"] == 7
     assert set(params) == {
-        "head", "loss", "classes", "hidden_dims", "head_options", "frequency_init", "epochs",
-        "batch_size",
+        "head", "loss", "classes", "encoder", "hidden_dims", "head_options", "frequency_init",
+        "epochs", "batch_size",
         "learning_rate", "weight_decay", "optimizer", "optimizer_options", "patience",
         "min_delta", "validation_fraction",
         "standardize", "random_state", "verbose", "n_layers", "normalization",

@@ -831,7 +831,12 @@ log probabilities, with one training loop.
  connections are enabled, layer $\ell$ returns
  $S_\ell h_\ell + F_\ell(h_\ell)$, where $F_\ell$ includes any dropout.
  The shortcut $S_\ell$ is the identity for equal widths and a learned
- bias-free linear projection otherwise.
+ bias-free linear projection otherwise. A user-supplied PyTorch module can
+ replace these hidden layers. It receives one preprocessed vector per row
+ and returns a fixed-width representation for the selected head. The same
+ training loop jointly optimizes both components. A checkpoint of such a
+ model stores the module's weights and layer layout; the caller supplies the
+ module's code when loading.
  \item \textbf{Implemented flexible heads.} The names \texttt{continuation}
  and \texttt{cumulative} select the two reviewed heads. Focused checks verify
  the conditional-subset loss and gradients, arbitrary positive probability

@@ -113,8 +113,18 @@ First release on PyPI.
   Each vocabulary comes from the training rows only, and unseen values receive
   a zero vector. `feature_gates`: one learned sigmoid multiplier per selected
   input column. `examples/train_mixed.py` shows both.
+- `encoder=` in `fit`, `select_head`, `OrdinalClassifier`, and `OrdinalModel`:
+  a PyTorch module, or a factory taking the input width, that replaces the
+  built-in MLP while the package keeps preprocessing, training, early
+  stopping, head selection, and prediction. Each fit and each candidate head
+  trains its own copy, so the supplied module is unchanged, and frozen
+  parameters stay frozen. The fitted estimator exposes the module as
+  `encoder_`. `examples/train_custom.py` shows the workflow.
 - Checkpoint format 3 records the feature-network settings and the categorical
-  vocabularies. `load` still reads formats 1 and 2.
+  vocabularies (`Predictor.categories`). For a custom encoder it stores the
+  weights and the module's layout but not its code, and
+  `load(path, encoder=...)` takes the same module or factory again and checks
+  its layout. `load` still reads formats 1 and 2.
 - `adjacent` head: adjacent-category logits with one shared score (proportional
   adjacent odds), the third classical ordinal family beside the cumulative and
   continuation-ratio models.

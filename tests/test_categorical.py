@@ -20,12 +20,12 @@ def test_internal_split_learns_only_training_levels_without_mutating_rows():
         feature_gates=True,
         epochs=2,
     ).fit(rows, y)
-    encoder = estimator.predictor_.encoder
-    assert set(encoder.codes[1]) == {rows[i][1] for i in train}
-    assert set(encoder.codes[2]) == {0, 10}
-    assert encoder.embeddings == {1: (len(train), 4), 2: (2, 2)}
+    categories = estimator.predictor_.categories
+    assert set(categories.codes[1]) == {rows[i][1] for i in train}
+    assert set(categories.codes[2]) == {0, 10}
+    assert categories.embeddings == {1: (len(train), 4), 2: (2, 2)}
     unseen = [rows[i] for i in valid]
-    assert (encoder.transform(unseen)[:, 1] == len(train)).all()
+    assert (categories.transform(unseen)[:, 1] == len(train)).all()
     proba = estimator.predict_proba([[1.5, unseen[0][1], 0], [1.5, "new", 0]])
     np.testing.assert_array_equal(proba[0], proba[1])
     assert rows == original
@@ -60,8 +60,8 @@ def test_named_columns_and_checkpoint_round_trip(tmp_path):
     path = tmp_path / "mixed.pt"
     save(estimator.predictor_, path)
     restored = load(path)
-    assert restored.encoder.codes[1] == {"abc": 0, "def": 1}
-    assert restored.encoder.names == tuple(X.columns)
+    assert restored.categories.codes[1] == {"abc": 0, "def": 1}
+    assert restored.categories.names == tuple(X.columns)
     assert restored.model.feature_gates == (1, 0)
     assert restored.model.hidden_dims == (8, 8, 8)
     assert restored.model.embeddings == {1: (2, 4), 2: (3, 3)}
@@ -106,8 +106,8 @@ def test_numeric_category_ids_are_recoded_before_casting_to_float(tmp_path):
     result = fit(X, y, X, y, classes=[0, 1], categorical_features={np.int64(1): 3}, epochs=1)
     save(result.predictor, tmp_path / "ids.pt")
     predictor = load(tmp_path / "ids.pt")
-    assert predictor.encoder.codes[1] == {ids[0]: 0, ids[1]: 1}
-    assert predictor.encoder.transform(X)[:, 1].tolist() == y.tolist()
+    assert predictor.categories.codes[1] == {ids[0]: 0, ids[1]: 1}
+    assert predictor.categories.transform(X)[:, 1].tolist() == y.tolist()
 
 
 @pytest.mark.parametrize(

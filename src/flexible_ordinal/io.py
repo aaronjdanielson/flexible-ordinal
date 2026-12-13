@@ -1,6 +1,8 @@
 """Prediction checkpoints: network, head, scaling, and category order together.
 
 Format 3 adds the configurable MLP, gates, embedding tables and raw vocabularies.
+For a custom encoder it stores the module layout and weights; the caller
+supplies the module's code when loading.
 Format 2 records the head name and options alongside the feature architecture.
 Format 1 files are migrated explicitly: v0.1.0 stored one `score_net` Sequential
 whose final Linear is now the proportional-odds head's score layer, so the keys
@@ -16,6 +18,7 @@ from typing import Any
 
 import torch
 
+from ._encoder import Encoder, module_layout
 from .categorical import CategoryEncoder
 from .data import class_order
 from .model import OrdinalModel
@@ -36,35 +39,45 @@ def save(predictor: Predictor, path: str | os.PathLike[str]) -> None:
     """Write a prediction checkpoint; optimizer state is intentionally not included.
 
     The file holds the architecture, head, weights, parameter dtype, feature
-    scaling, categorical vocabularies and outcome class order.
-    Parent directories are created as needed.
+    scaling, categorical vocabularies and outcome class order: tensors and plain
+    metadata only. For a custom encoder it records the module's layout but not
+    its code, so `load` needs the same module or factory again. Parent
+    directories are created as needed.
 
     Raises
     ------
     ValueError
-        The model is not the built-in architecture its settings describe, for
-        example because its feature network was replaced. `load` rebuilds the
-        network from those settings, so such a checkpoint would reload as a
-        different model.
+        The model's modules differ from those it was built with, for example
+        because its feature network was replaced after construction, or a
+        module keeps non-tensor extra state.
     """
     model = predictor.model
     _check_rebuildable(model)
+    state = model.state_dict()
+    if any(not isinstance(value, torch.Tensor) for value in state.values()):
+        raise ValueError(
+            "save() requires tensor state. Custom non-tensor extra state is unsupported."
+        )
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
             "format_version": FORMAT_VERSION,
+            # None for the built-in MLP, which load() rebuilds from the settings below.
+            "custom_layout": model._custom_layout,
             "n_features": model.n_features,
             "n_classes": model.n_classes,
             "hidden_dims": list(model.hidden_dims),
             "mlp": _architecture(model),
-            "encoder": asdict(predictor.encoder) if predictor.encoder is not None else None,
+            "categories": (
+                asdict(predictor.categories) if predictor.categories is not None else None
+            ),
             "head": model.head_name,
             "head_options": dict(model.head_options),
             "dtype": str(model.parameter_dtype),
             # Plain Python labels only: weights_only loading rejects NumPy scalars.
             "classes": list(class_order(predictor.classes)),
-            "state_dict": {key: value.detach().cpu() for key, value in model.state_dict().items()},
+            "state_dict": {key: value.detach().cpu() for key, value in state.items()},
         },
         path,
     )
@@ -78,37 +91,25 @@ def _check_rebuildable(model: OrdinalModel) -> None:
     built-in modules: matching weights could even load without error while the
     predictions changed (ReLU replaced by SiLU, say).
     """
-    # On the meta device the reference allocates no memory and draws no random numbers.
-    with torch.device("meta"):
-        reference = OrdinalModel(
-            model.n_features,
-            model.n_classes,
-            model.hidden_dims,
-            head=model.head_name,
-            head_options=model.head_options,
-            **_architecture(model),
-        )
-
-    def layout(module: torch.nn.Module) -> list[tuple[str, type, str, list[tuple[str, tuple]]]]:
-        """Each submodule's name, type, and settings, with the shapes of its own tensors.
-
-        The settings (``extra_repr``) catch changes that leave every tensor shape
-        alone, such as a dropout rate or a LeakyReLU slope.
-        """
-        rows = []
-        for name, child in module.named_modules():
-            own = [*child.named_parameters(recurse=False), *child.named_buffers(recurse=False)]
-            shapes = sorted((key, tuple(value.shape)) for key, value in own)
-            rows.append((name, type(child), child.extra_repr(), shapes))
-        return rows
-
-    if type(model) is not OrdinalModel or layout(model) != layout(reference):
+    if model.custom_encoder:
+        expected = model._custom_layout
+    else:
+        # A built-in reference on the meta device allocates no parameter storage.
+        with torch.device("meta"):
+            reference = OrdinalModel(
+                model.n_features,
+                model.n_classes,
+                model.hidden_dims,
+                head=model.head_name,
+                head_options=model.head_options,
+                **_architecture(model),
+            )
+        expected = module_layout(reference)
+    if type(model) is not OrdinalModel or module_layout(model) != expected:
         raise ValueError(
-            "save() records the built-in architecture (hidden_dims and head) and load() "
-            "rebuilds it, but this model's modules differ from it, for example a replaced "
-            "feature_net, so the checkpoint would reload as a different network. Save a "
-            "custom model with torch.save(model.state_dict()) and rebuild it in code "
-            "before loading the weights."
+            "The model's modules differ from its recorded architecture, so the checkpoint "
+            "would reload as a different network. Pass encoder= when constructing the "
+            "model instead of replacing feature_net later."
         )
 
 
@@ -154,11 +155,21 @@ def _migrate_v1(checkpoint):
     }
 
 
-def load(path: str | os.PathLike[str]) -> Predictor:
+def load(path: str | os.PathLike[str], *, encoder: Encoder | None = None) -> Predictor:
     """Restore a `Predictor` on CPU from a checkpoint written by `save`.
 
     Reads formats 1, 2 and 3 with ``torch.load(weights_only=True)``. The two
     earlier formats always use the original SiLU architecture.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        The checkpoint file.
+    encoder : torch.nn.Module or callable, optional
+        Required for a model fitted with a custom encoder, and refused
+        otherwise: the same module template or factory that built it. Its
+        layout is checked against the checkpoint, but not its forward code,
+        which must compute what it did when the model was saved.
     """
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     version = checkpoint["format_version"]
@@ -166,21 +177,34 @@ def load(path: str | os.PathLike[str]) -> Predictor:
         checkpoint = _migrate_v1(checkpoint)
     elif version not in (2, FORMAT_VERSION):
         raise ValueError(f"Unsupported checkpoint format {version!r}.")
-    mlp = checkpoint["mlp"] if version == FORMAT_VERSION else {}
-    raw_encoder = checkpoint["encoder"] if version == FORMAT_VERSION else None
-    encoder = CategoryEncoder(**raw_encoder) if raw_encoder is not None else None
+    custom_layout = checkpoint.get("custom_layout")
+    if custom_layout is not None and encoder is None:
+        raise ValueError(
+            "This checkpoint holds a custom encoder; pass the module or factory that "
+            "built it as load(path, encoder=...)."
+        )
+    if custom_layout is None and encoder is not None:
+        raise ValueError("This checkpoint uses the built-in MLP; omit encoder= when loading it.")
+
+    options = dict(checkpoint["mlp"]) if version == FORMAT_VERSION else {}
+    if encoder is None:
+        options["hidden_dims"] = checkpoint["hidden_dims"]
+    raw = checkpoint["categories"] if version == FORMAT_VERSION else None
+    categories = CategoryEncoder(**raw) if raw is not None else None
     with torch.random.fork_rng(devices=[]):
         model = OrdinalModel(
             checkpoint["n_features"],
             checkpoint["n_classes"],
-            checkpoint["hidden_dims"],
+            encoder=encoder,
             head=checkpoint["head"],
             head_options=checkpoint["head_options"],
             # A format-2 file written elsewhere may predate the dtype key;
             # v0.1.0 always built float32 parameters, so that is the fallback.
             dtype=_dtype_from_name(checkpoint.get("dtype", "torch.float32")),
-            **mlp,
+            **options,
         )
+    if encoder is not None and model._custom_layout != custom_layout:
+        raise ValueError("The supplied encoder's architecture differs from the saved one.")
     model.load_state_dict(checkpoint["state_dict"])
     model.eval()
-    return Predictor(model, tuple(checkpoint["classes"]), encoder)
+    return Predictor(model, tuple(checkpoint["classes"]), categories)

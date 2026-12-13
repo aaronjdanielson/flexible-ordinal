@@ -101,6 +101,22 @@ The [feature network](https://github.com/aaronjdanielson/flexible-ordinal/blob/m
 also supports layer or batch normalization, activation choice, dropout,
 learned gates for individual features, and embeddings for categorical columns.
 
+To replace the MLP with your own PyTorch encoder, pass it to `OrdinalClassifier`.
+The package infers the output width, attaches the requested head, and trains both
+with the usual early stopping and validation rules.
+
+```python
+from torch import nn
+
+encoder = nn.Sequential(nn.Linear(X_train.shape[1], 32), nn.GLU())
+custom = OrdinalClassifier(classes=classes, encoder=encoder).fit(X_train, y_train)
+draws = custom.sample(X_test, n_draws=100, seed=42)  # 100 labels per row
+```
+
+Each fit trains a copy of the supplied module. Access it as `custom.encoder_`.
+The [custom encoder guide](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/user-guide.md#using-a-custom-pytorch-encoder)
+also covers encoder factories and checkpoint loading.
+
 The estimator also predicts cumulative probabilities (`predict_cdf`), expected
 scores (`predict_expected`), and conditional outcome draws (`sample`), and
 accepts row weights in `fit(X, y, sample_weight=w)`. It follows scikit-learn's
@@ -236,6 +252,9 @@ Run these scripts from a source checkout after installing the package.
 - [`examples/train_mixed.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_mixed.py)
   combines numeric predictors with learned categorical embeddings and feature gates.
 
+- [`examples/train_custom.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_custom.py)
+  fits a custom PyTorch encoder, samples outcomes, and reloads the checkpoint.
+
 - [`examples/train_demo.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_demo.py)
   fits a model to simulated data, evaluates it, saves and reloads the
   checkpoint, and writes the history and metrics:
@@ -276,14 +295,10 @@ Run these scripts from a source checkout after installing the package.
   the [changelog](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/CHANGELOG.md).
 - **CPU training.** The high-level training API runs on CPU, and predictions are
   returned as NumPy arrays.
-- **Built-in network.** `fit()` and `OrdinalClassifier` train an MLP on tabular
-  features. Every head and loss is also a plain PyTorch component, so a custom
-  encoder (a CNN, a recurrent network, a pretrained model) can feed any head in
-  your own training loop; see
-  [Custom training loops and encoders](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/user-guide.md#custom-training-loops-and-encoders).
-- **Point estimation.** Parameters are estimated by optimization. `sample()` draws
-  outcomes at the fitted parameters; Bayesian posterior sampling and
-  multiple-imputation inference are outside the current implementation.
+- **Feature encoders.** The built-in MLP and custom modules receive dense 2D
+  batches. For other input formats, use the [PyTorch heads and losses directly](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/user-guide.md#custom-training-loops-and-encoders).
+- **Point estimation.** `sample()` draws labels at the fitted parameters.
+  The package does not provide Bayesian posterior sampling or multiple-imputation inference.
 
 ## Roadmap
 

@@ -38,19 +38,19 @@ class Predictor:
         The fitted network, including its stored feature scaling.
     classes : tuple
         Category labels from lowest to highest.
-    encoder : CategoryEncoder or None
+    categories : CategoryEncoder or None
         Input column order for named gates and training vocabularies for embeddings.
     """
 
     model: OrdinalModel
     classes: tuple[Label, ...]
-    encoder: CategoryEncoder | None = None
+    categories: CategoryEncoder | None = None
 
     def __post_init__(self) -> None:
         self.classes = class_order(self.classes)
-        if self.encoder is not None and (
-            self.encoder.n_features != self.model.n_features
-            or self.encoder.embeddings != self.model.embeddings
+        if self.categories is not None and (
+            self.categories.n_features != self.model.n_features
+            or self.categories.embeddings != self.model.embeddings
         ):
             raise ValueError("Categorical vocabularies must match the model's embedding tables.")
         if len(self.classes) != self.model.n_classes:
@@ -62,8 +62,8 @@ class Predictor:
         if batch_size < 1:
             raise ValueError("batch_size must be positive.")
         X = (
-            self.encoder.transform(X)
-            if self.encoder is not None
+            self.categories.transform(X)
+            if self.categories is not None
             else features(X, self.model.n_features)
         )
         device = next(self.model.parameters()).device

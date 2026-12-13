@@ -4,7 +4,7 @@
 
 | Page | Contents |
 | --- | --- |
-| [User guide](user-guide.md) | The `OrdinalClassifier` estimator and the `fit()` function, scikit-learn pipelines and scoring, [the feature network: depth, normalization, dropout, residual connections, gates, and embeddings](user-guide.md#configuring-the-feature-network), input requirements, choosing a head, sample weights, optimizers, prediction, linear-model coefficients, saving and loading, custom training loops and encoders |
+| [User guide](user-guide.md) | The `OrdinalClassifier` estimator and the `fit()` function, scikit-learn pipelines and scoring, [the feature network: depth, normalization, dropout, residual connections, gates, and embeddings](user-guide.md#configuring-the-feature-network), input requirements, choosing a head, sample weights, optimizers, prediction, linear-model coefficients, saving and loading, [custom PyTorch encoders](user-guide.md#using-a-custom-pytorch-encoder) and training loops |
 | [Models and training objectives](models.md) | The seven probability heads, the three losses, identification, and relation to published methods |
 | [Evaluation and calibration](evaluation.md) | Predictive scores, scoring saved predictions, and reliability tables |
 | [Benchmark datasets](datasets.md) | Downloading and verifying the seven benchmarks, and stratified splitting |

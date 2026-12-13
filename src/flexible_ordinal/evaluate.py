@@ -39,7 +39,10 @@ def _classes_of(predictor: SupportsLogProba | SupportsFittedLogProba) -> tuple[L
     the order was inferred, so ``classes_`` is checked first.
     """
     fitted = getattr(predictor, "classes_", None)
-    return class_order(fitted if fitted is not None else getattr(predictor, "classes", None))
+    classes = fitted if fitted is not None else getattr(predictor, "classes", None)
+    if classes is None:
+        raise ValueError("The predictor must provide classes_ or classes in ordinal order.")
+    return class_order(classes)
 
 
 def evaluate(

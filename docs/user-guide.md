@@ -12,6 +12,7 @@ probability models themselves, see [Models and training objectives](models.md).
 - [scikit-learn pipelines and model selection](#scikit-learn-pipelines-and-model-selection)
 - [Input requirements and preprocessing](#input-requirements-and-preprocessing)
 - [Configuring the feature network](#configuring-the-feature-network)
+- [Using a custom PyTorch encoder](#using-a-custom-pytorch-encoder)
 - [Fitting with explicit validation rows](#fitting-with-explicit-validation-rows)
 - [Choosing a head](#choosing-a-head)
 - [Sample weights](#sample-weights)
@@ -102,6 +103,7 @@ then trains the model. After fitting, the estimator has these attributes:
 | `head_`, `head_scores_` | The fitted head, and each candidate head's validation NLL |
 | `head_results_` | Each candidate head's `valid_nll`, `best_epoch`, `epochs_run`, and `stop_reason`, including heads not selected |
 | `predictor_` | The fitted `Predictor`, for `save` and `calibration` |
+| `encoder_` | The fitted feature network of the selected head, also available as `predictor_.model.feature_net` |
 | `history_`, `best_epoch_`, `n_iter_`, `stop_reason_` | Training record of the fitted head; see [below](#training-history-checkpoint-selection-and-progress-output) |
 
 `score(X, y, sample_weight=None)` returns the mean log-likelihood per row, the
@@ -260,7 +262,7 @@ print(mixed.predict_proba(rows))
   DataFrame with a column named `store`, use `categorical_features={"store": 4}`
   and `feature_gates=["store"]`. Integer selectors are zero-based column
   positions. Each column has its own vocabulary fitted only on training rows.
-  Inspect the store lookup with `mixed.predictor_.encoder.codes[1]`. An unseen
+  Inspect the store lookup with `mixed.predictor_.categories.codes[1]`. An unseen
   value such as `"new_store"` receives a zero vector. Categorical inputs bypass
   numeric standardization.
 - **Gates.** Use `True` for all input columns or a sequence for selected columns.
@@ -284,6 +286,72 @@ print(mixed.predict_proba(rows))
   networks such as `hidden_dims=(128, 64, 32)`.
 
 See [the mixed-feature example](../examples/train_mixed.py) for a full script.
+
+## Using a custom PyTorch encoder
+
+Pass a `torch.nn.Module` as `encoder=` to replace the MLP. The package still
+handles preprocessing, attaches the probability head, trains both components
+and restores the best validation epoch. This example uses the four numeric
+columns from [Example data](#example-data).
+
+```python
+from torch import nn
+
+template = nn.Sequential(nn.Linear(X_train.shape[1], 32), nn.GLU())
+custom = OrdinalClassifier(classes=classes, encoder=template, head="log_concave")
+custom.fit(X_train, y_train, X_val=X_valid, y_val=y_valid)
+print(custom.encoder_)
+print(custom.sample(X_test[:3], n_draws=5, seed=7))  # three rows, five labels each
+```
+
+Each fit and each candidate head starts from a deep copy of `template`,
+including any pretrained weights, moved to the CPU and the parameter dtype
+(float32 by default). The supplied module remains unchanged. Set the PyTorch
+seed before constructing the template to reproduce its initialization.
+
+**Input and output shapes.** Your module receives a dense floating tensor
+of shape `(batch, width)` after numeric standardization, categorical
+embeddings and feature gates. Return a floating tensor of shape
+`(batch, output_width)`, with one feature vector per row. The package infers
+the output width by evaluating the encoder on two zero rows in evaluation
+mode. In the example, `nn.GLU()` converts 32 columns to 16, so the head
+receives 16 features. Leave `hidden_dims`, `n_layers`, `normalization`,
+`activation`, `dropout` and `residual` at their defaults. Put any such layers
+inside your module. Use `encoder=nn.Identity()` to send the preprocessed
+inputs straight to the head.
+
+**Factories.** When the width depends on embeddings, supply a function that
+accepts the computed input width and returns a fresh module. The trainer
+calls it under the fit seed. In the [mixed example](#configuring-the-feature-network),
+one numeric predictor and a four-dimensional store embedding give `width=5`.
+
+```python
+from flexible_ordinal import load, save
+
+def build_encoder(width):
+    return nn.Sequential(nn.Linear(width, 16), nn.BatchNorm1d(16), nn.GELU())
+
+ratings = OrdinalClassifier(
+    encoder=build_encoder, categorical_features={1: 4}, feature_gates=[1],
+    random_state=7,
+).fit(X_mixed, y_mixed)
+
+save(ratings.predictor_, "artifacts/ratings.pt")
+restored = load("artifacts/ratings.pt", encoder=build_encoder)
+np.testing.assert_array_equal(restored.predict_proba(rows), ratings.predict_proba(rows))
+```
+
+**Pretrained and frozen layers.** The copy keeps each parameter's
+`requires_grad` setting, so layers frozen in the template with
+`requires_grad_(False)` stay fixed while the rest of the encoder and the head
+train. Training still switches every layer between training and evaluation
+mode, so a frozen batch normalization layer keeps updating its running
+statistics. Weight decay applies to the trainable encoder weights and pulls
+them toward zero, not toward their pretrained values; set `weight_decay=0` to
+fine-tune without that pull.
+
+`fit()`, `select_head()` and `OrdinalModel` accept the same `encoder=` argument.
+For a standalone script, see [the custom encoder example](../examples/train_custom.py).
 
 ## Fitting with explicit validation rows
 
@@ -315,6 +383,7 @@ print(result.best_epoch, result.epochs_run, result.stop_reason)
 | `loss` | `"nll"` | Training objective; see [models](models.md#training-objectives) |
 | `head_options` | `None` | Reserved for head-specific options. No current head accepts any, so a non-empty dict raises `ValueError` |
 | `frequency_init` | `True` | Start the `proportional_odds` head at the training category frequencies; see [models](models.md#proportional-odds). Other heads ignore it |
+| `encoder` | `None` | A [PyTorch module or factory](#using-a-custom-pytorch-encoder) to replace the MLP |
 | `hidden_dims` | `(32, 32)` | One width per hidden layer, a single width to repeat, or `()` to skip hidden layers |
 | `n_layers` | `None` | Number of hidden layers for a repeated width. With `n_layers` alone the width is 32. An integer `hidden_dims` alone gives one layer |
 | `normalization` | `None` | `"layernorm"`, `"batchnorm"` or `None` |
@@ -539,10 +608,10 @@ once; it bounds memory use and does not change the result.
 Predicted log probabilities are checked to be finite and to sum to one; a
 violation raises `FloatingPointError` rather than being silently renormalized.
 
-`sample()` draws outcomes from the conditional distribution at the fitted
-parameters. These are not Bayesian posterior draws, and they do not account for
-parameter uncertainty; Bayesian posterior sampling and multiple-imputation
-inference are outside the current implementation.
+`sample()` draws labels from each row's predicted distribution with the
+fitted parameters held fixed. Increasing `n_draws` simulates more outcomes
+under that one fit. The package does not estimate parameter uncertainty or
+provide Bayesian posterior sampling or multiple-imputation inference.
 
 ## Linear models and statistical inference
 
@@ -595,12 +664,15 @@ and embedding tables.
 Supply the original feature columns in the same order when predicting. Save
 any external preprocessing separately. Checkpoints omit optimizer state.
 
-A checkpoint stores the architecture as settings (the network configuration
-and the head), and `load()` rebuilds the network from them. `save()` therefore
-refuses a model whose modules differ from what those settings build, such as
-one whose `feature_net` was replaced, because it would reload as a different
-network. Save such a model's PyTorch state dictionary and rebuild its
-architecture in code.
+For the built-in MLP, `load(path)` rebuilds the network from its recorded
+settings. A checkpoint of a [custom encoder](#using-a-custom-pytorch-encoder)
+stores its weights and a description of its layers, but not its code: pass the
+same template or factory to `load(path, encoder=...)`. `load()` checks the
+layers against the checkpoint but cannot check the `forward` method, so keep
+the encoder's code with your project; a change to the computation alters the
+predictions even when every weight shape agrees. `save()` refuses a model whose
+modules differ from those it was built with, such as one whose `feature_net`
+was replaced after construction; pass `encoder=` when constructing it instead.
 
 `load()` reads checkpoints with PyTorch's weights-only loader and restores them on
 CPU. It also reads formats 1 (v0.1.0, migrated explicitly) and 2, which always
@@ -609,7 +681,8 @@ use the original SiLU network.
 A fitted `OrdinalClassifier`, or a whole scikit-learn pipeline containing one,
 can also be stored with `pickle` or `joblib`. Unlike `load()`, unpickling runs
 code from the file, so unpickle only files you trust, and expect to need the
-same package versions that wrote them.
+same package versions that wrote them. An estimator whose `encoder` is a lambda
+or a nested function cannot be pickled; define such a factory at module level.
 
 ## Reproducibility
 
@@ -626,11 +699,9 @@ preprocessing, history, budget status, predictions, and software versions
 
 ## Custom training loops and encoders
 
-`fit()` and `OrdinalClassifier` train the built-in network: standardization,
-optional embeddings and gates, the MLP [configured above](#configuring-the-feature-network),
-and a head. For any other encoder, such as a
-CNN for images, a recurrent network for sequences, or a pretrained model, use a
-head directly in your own PyTorch model and training loop. `HEADS[name]` is the
+`encoder=` keeps the package's training loop for dense 2D inputs. For other
+batch formats, such as image tensors or variable-length sequences, you can
+use a head directly in your own PyTorch training loop. `HEADS[name]` is the
 head's class. It takes features of shape `(batch, in_features)` and returns
 normalized category log probabilities of shape `(batch, n_classes)`, and every
 loss in `LOSSES` takes those log probabilities with integer targets indexed
@@ -659,11 +730,10 @@ with torch.no_grad():
 print(score_predictions(log_p, y_test, classes=classes))
 ```
 
-With a custom model, the loop, early stopping, preprocessing (here the inputs
-are not standardized), and serialization are yours: `score_predictions` and
-`calibration` evaluate the log probabilities it produces, and
-`torch.save(network.state_dict(), path)` stores its weights. `Predictor`,
-`save()`, and `load()` apply only to `OrdinalModel`.
+When you assemble the head and encoder yourself, you control the loop,
+early stopping, preprocessing and serialization. Use `score_predictions` and
+`calibration` to evaluate the resulting log probabilities and
+`torch.save(network.state_dict(), path)` to store the weights.
 
 `OrdinalModel` is the built-in network as a standard `torch.nn.Module`, for a
 custom training loop with the built-in architecture:

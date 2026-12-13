@@ -18,12 +18,13 @@ import torch
 from torch import nn
 
 from . import heads
+from ._encoder import Encoder, check_output, make_encoder, module_layout
 from .heads import make_head
 from .mlp import checked_integer, embedding_specs, gate_columns, hidden_widths, make_mlp
 
 
 class OrdinalModel(nn.Module):
-    """Scaled features, a shared MLP, and a head returning category log probabilities.
+    """Scaled features, a shared encoder, and a head returning category log probabilities.
 
     With ``hidden_dims=()`` the head acts directly on the encoded inputs.
     Numeric inputs and proportional odds give a linear ordered-logistic baseline.
@@ -34,6 +35,10 @@ class OrdinalModel(nn.Module):
     (``"layernorm"`` or ``"batchnorm"``), the activation and optional dropout.
     With ``residual=True``, add the layer input after dropout, using a learned
     bias-free linear projection when input and output widths differ.
+
+    ``encoder`` replaces the MLP. Supply a torch.nn.Module template or a factory
+    accepting the width after embedding. Each model gets a private module.
+    Its forward method must return one fixed-width floating vector per row.
 
     ``embeddings`` maps input column indices to (number of levels, embedding
     width). For K known levels, pass integer codes 0 through K-1. Code K
@@ -60,6 +65,7 @@ class OrdinalModel(nn.Module):
         head_options: Mapping[str, Any] | None = None,
         dtype: torch.dtype | None = None,
         *,
+        encoder: Encoder | None = None,
         n_layers: int | None = None,
         normalization: str | None = None,
         activation: str = "silu",
@@ -101,15 +107,35 @@ class OrdinalModel(nn.Module):
             self.register_buffer("_gate_index", torch.tensor(indices), persistent=False)
 
         width = self.n_features + sum(dim - 1 for _, dim in self.embeddings.values())
-        self.feature_net = make_mlp(
-            width, self.hidden_dims, normalization, activation, dropout, residual
-        )
+        self.custom_encoder = encoder is not None
+        self.feature_net: nn.Module
+        if encoder is None:
+            self.feature_net = make_mlp(
+                width, self.hidden_dims, normalization, activation, dropout, residual
+            )
+            self.output_width = self.hidden_dims[-1] if self.hidden_dims else width
+        else:
+            if (
+                self.hidden_dims != (32, 32)
+                or n_layers is not None
+                or normalization is not None
+                or activation != "silu"
+                or dropout != 0.0
+                or residual is not False
+            ):
+                raise ValueError(
+                    "encoder replaces the MLP. Leave hidden_dims, n_layers, normalization, "
+                    "activation, dropout and residual at their defaults."
+                )
+            self.hidden_dims = ()
+            self.feature_net, self.output_width = make_encoder(encoder, width, dtype)
         self.normalization = None if normalization is None else str(normalization)
         self.activation = str(activation)
         self.dropout = float(dropout)
         self.residual = residual
-        output_width = self.hidden_dims[-1] if self.hidden_dims else width
-        self.head = make_head(self.head_name, output_width, self.n_classes, **self.head_options)
+        self.head = make_head(
+            self.head_name, self.output_width, self.n_classes, **self.head_options
+        )
         if dtype is not None:
             self.to(dtype)
 
@@ -118,6 +144,10 @@ class OrdinalModel(nn.Module):
         # precision that `data.features` preserved.
         self.register_buffer("feature_mean", torch.zeros(self.n_features, dtype=torch.float64))
         self.register_buffer("feature_scale", torch.ones(self.n_features, dtype=torch.float64))
+
+        # No user code or factory is retained for reconstruction. Keep a
+        # structural snapshot so save() can detect later replacements.
+        self._custom_layout = module_layout(self) if self.custom_encoder else None
 
     @property
     def cutpoints(self) -> torch.Tensor:
@@ -168,7 +198,10 @@ class OrdinalModel(nn.Module):
         if self.gate_logits is not None:
             weights = torch.cat([self.gate_logits.sigmoid(), self.gate_logits.new_ones(1)])
             encoded = encoded * weights[self._gate_index]
-        return self.feature_net(encoded)
+        result = self.feature_net(encoded)
+        if self.custom_encoder:
+            return check_output(result, X.shape[0], self.output_width).to(self.parameter_dtype)
+        return result
 
     def latent_score(self, X: torch.Tensor) -> torch.Tensor:
         """Shared scalar score; only heads that define one have this method."""
