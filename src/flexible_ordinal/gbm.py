@@ -64,6 +64,12 @@ def _fit_staged(X_train, y_train, X_valid, y_valid, max_iter, patience, seed, **
 
     sklearn's own early stopping carves a validation set out of the training rows;
     using the caller's split instead keeps every method on identical data.
+
+    Returns the refitted model, the selected size, the validation history, and
+    the stop reason: "patience" if `patience` evaluations passed without
+    improvement, "max_iter" if the search reached `max_iter` first. The last
+    history entry is the largest size evaluated, which exceeds the selected size
+    whenever the search continued past its best stage.
     """
     model = HistGradientBoostingClassifier(
         warm_start=True,
@@ -75,6 +81,7 @@ def _fit_staged(X_train, y_train, X_valid, y_valid, max_iter, patience, seed, **
     stages = _stages(max_iter)
     best = {"loss": np.inf, "iterations": stages[0]}
     history, stale = [], 0
+    stop_reason = "max_iter"
     for iterations in stages:
         model.set_params(max_iter=iterations)
         model.fit(X_train, y_train)
@@ -85,6 +92,7 @@ def _fit_staged(X_train, y_train, X_valid, y_valid, max_iter, patience, seed, **
         else:
             stale += 1
             if stale >= patience:
+                stop_reason = "patience"
                 break
     # Refit at the selected size; warm_start cannot shrink an ensemble.
     final = HistGradientBoostingClassifier(
@@ -94,7 +102,7 @@ def _fit_staged(X_train, y_train, X_valid, y_valid, max_iter, patience, seed, **
         **kwargs,
     )
     final.fit(X_train, y_train)
-    return final, best["iterations"], history
+    return final, best["iterations"], history, stop_reason
 
 
 def _check_settings(max_iter: int, patience: int, floor: float | None = None) -> None:
@@ -127,6 +135,18 @@ class GBMPredictor:
         for a threshold that every training row falls on one side of).
     diagnostics : dict
         Method-specific counts for the ``X_test`` rows, e.g. Frank-Hall crossings.
+    stages_run : int
+        Largest ensemble size the validation search evaluated, which can exceed
+        `best_iterations` (for Frank-Hall, the largest over thresholds).
+    stop_reason : {"patience", "max_iter", "constant"}
+        "patience" if the search stopped after `patience` evaluations without
+        improvement, "max_iter" if it reached `max_iter` first. For Frank-Hall,
+        "max_iter" if any threshold reached it, and "constant" if no threshold
+        needed a model.
+    thresholds : list of dict
+        Frank-Hall only: per threshold k, the event ``Y > above`` and its
+        ``best_iterations``, ``stages_run`` and ``stop_reason`` ("constant", with
+        zero sizes, for a threshold that every training row falls on one side of).
     """
 
     log_proba: np.ndarray | None
@@ -139,6 +159,9 @@ class GBMPredictor:
         repr=False,
         compare=False,
     )
+    stages_run: int = 0
+    stop_reason: str = "max_iter"
+    thresholds: list[dict[str, Any]] = field(default_factory=list)
 
     def predict_log_proba(self, X: ArrayLike | None = None) -> np.ndarray:
         """Log probabilities for new rows, or the stored ``X_test`` predictions if X is None."""
@@ -192,7 +215,7 @@ def fit_multiclass_gbm(
     # including object arrays that sklearn cannot classify by type.
     canonical = {label: code for code, label in enumerate(sorted(classes))}
     to_code = np.asarray([canonical[label] for label in classes])
-    model, iterations, history = _fit_staged(
+    model, iterations, history, stop_reason = _fit_staged(
         X_train,
         to_code[ranks_train],
         X_valid,
@@ -211,7 +234,16 @@ def fit_multiclass_gbm(
     diagnostics = {}
     if log_proba is not None:
         diagnostics["zero_probability_cells"] = int(np.isneginf(log_proba).sum())
-    return GBMPredictor(log_proba, classes, iterations, history, diagnostics, predict_fn)
+    return GBMPredictor(
+        log_proba,
+        classes,
+        iterations,
+        history,
+        diagnostics,
+        predict_fn,
+        stages_run=history[-1]["iterations"],
+        stop_reason=stop_reason,
+    )
 
 
 def _frank_hall(raw: np.ndarray, floor: float | None) -> tuple[np.ndarray, dict]:
@@ -290,6 +322,7 @@ def fit_ordinal_gbm(
     thresholds: list[Any] = []
     iterations: list[int] = []
     histories: list[list[dict[str, float]]] = []
+    searches: list[dict[str, Any]] = []
     for k in range(len(classes) - 1):
         binary_train = (ranks["train"] > k).astype(int)
         binary_valid = (ranks["valid"] > k).astype(int)
@@ -297,8 +330,16 @@ def fit_ordinal_gbm(
             thresholds.append(float(binary_train[0]))
             iterations.append(0)
             histories.append([])
+            searches.append(
+                {
+                    "above": classes[k],
+                    "best_iterations": 0,
+                    "stages_run": 0,
+                    "stop_reason": "constant",
+                }
+            )
             continue
-        model, best, history = _fit_staged(
+        model, best, history, stop_reason = _fit_staged(
             X_train,
             binary_train,
             X_valid,
@@ -311,6 +352,14 @@ def fit_ordinal_gbm(
         thresholds.append(model)
         iterations.append(best)
         histories.append(history)
+        searches.append(
+            {
+                "above": classes[k],
+                "best_iterations": best,
+                "stages_run": history[-1]["iterations"],
+                "stop_reason": stop_reason,
+            }
+        )
 
     def survival(X: np.ndarray) -> np.ndarray:
         """Raw (rows, K-1) estimates of q_k = P(Y > k), before any repair."""
@@ -330,6 +379,8 @@ def fit_ordinal_gbm(
         log_proba, diagnostics = None, {"floor": floor}
     else:
         log_proba, diagnostics = _frank_hall(survival(np.asarray(X_test)), floor)
+    reasons = {search["stop_reason"] for search in searches}
+    overall = next((reason for reason in ("max_iter", "patience") if reason in reasons), "constant")
     return GBMPredictor(
         log_proba,
         classes,
@@ -337,4 +388,7 @@ def fit_ordinal_gbm(
         histories,
         diagnostics,
         predict_fn,
+        stages_run=max(search["stages_run"] for search in searches),
+        stop_reason=overall,
+        thresholds=searches,
     )

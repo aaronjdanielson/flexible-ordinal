@@ -70,11 +70,15 @@ $\lvert\text{mean predicted} - \text{observed frequency}\rvert$ over bins.
 - The reliability summaries use equal-width bins and omit empty bins. They
   depend on sample size, binning, and the distribution of predictions.
 - A positive empirical ECE can arise under correct probabilities, and there is
-  no universal numerical calibration threshold. For illustration, a perfectly
-  calibrated predictor still scores roughly 0.085 at $n=98$ with $K=9$, 0.057 at
-  $n=200$ with $K=5$, and 0.008 at $n=20000$. Compare the scalars only at equal
-  $n$, and prefer the returned bin tables to the scalars.
-- A simulation reference based on resampling labels from the fitted
-  probabilities requires uncertainty intervals, not just its mean.
+  no universal numerical calibration threshold. Even at a fixed sample size,
+  number of categories, and binning, the ECE expected from correct
+  probabilities depends on the distribution of the forecasts: deterministic
+  forecasts that are always right score exactly zero, while spread-out
+  forecasts give a positive value that shrinks as $n$ grows. Compare the
+  scalars only on the same rows, and prefer the returned bin tables to the
+  scalars.
+- For a reference value, resample labels from the fitted probabilities on the
+  same rows and recompute the ECE. Such a simulation reference requires
+  uncertainty intervals, not just its mean.
 - Cumulative and class-wise reliability should be examined separately: good
   cumulative calibration does not imply accurate rare-category probabilities.

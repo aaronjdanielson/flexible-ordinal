@@ -71,8 +71,10 @@ def cumulative_bce(
     cutpoint order is enforced by construction rather than obtained at an optimum.
     """
     log_cdf, log_survival = log_cdf_and_survival(log_p)
-    targets = _boundary_targets(y_ranks, log_p.shape[1]).to(log_cdf.dtype)
-    per_boundary = -(targets * log_cdf + (1.0 - targets) * log_survival)
+    below = _boundary_targets(y_ranks, log_p.shape[1]).bool()
+    # Select the observed side rather than multiplying by the 0/1 targets, so an
+    # exact zero mass on the other side (log 0 = -inf) cannot produce 0 * -inf.
+    per_boundary = -torch.where(below, log_cdf, log_survival)
     if sample_weight is None:
         return per_boundary.mean()
     return _weighted_mean(per_boundary.mean(dim=1), sample_weight)
@@ -82,9 +84,11 @@ def rps(
     log_p: torch.Tensor, y_ranks: torch.Tensor, sample_weight: torch.Tensor | None = None
 ) -> torch.Tensor:
     """Ranked probability score: squared CDF error, averaged over boundaries then rows."""
-    log_cdf, _ = log_cdf_and_survival(log_p)
-    targets = _boundary_targets(y_ranks, log_p.shape[1]).to(log_cdf.dtype)
-    squared = (log_cdf.exp() - targets).square()
+    log_cdf, log_survival = log_cdf_and_survival(log_p)
+    below = _boundary_targets(y_ranks, log_p.shape[1]).bool()
+    # (C - 1)^2 is S^2 for the survival probability S = 1 - C. Using S directly
+    # keeps its precision when C rounds to one, rather than subtracting from it.
+    squared = torch.where(below, log_survival.exp(), log_cdf.exp()).square()
     if sample_weight is None:
         return squared.mean()
     return _weighted_mean(squared.mean(dim=1), sample_weight)

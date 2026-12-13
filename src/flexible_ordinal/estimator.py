@@ -24,6 +24,7 @@ from numpy.typing import ArrayLike
 
 from .data import Label, class_order, features, labels, weights
 from .datasets import stratified_split
+from .evaluate import score_predictions
 from .heads import HEADS
 from .predict import Predictor
 from .selection import select_head
@@ -35,6 +36,16 @@ class NotFittedError(ValueError, AttributeError):
 
     Like scikit-learn's exception of the same name, it is both a ValueError and
     an AttributeError.
+    """
+
+
+class ConvergenceWarning(UserWarning):
+    """Training reached the epoch limit before early stopping ended it.
+
+    Validation NLL was still improving within the last `patience` epochs, so a
+    larger `epochs` may give a different fit and, among several heads, a
+    different choice. When scikit-learn is installed, the warning also derives
+    from ``sklearn.exceptions.ConvergenceWarning``, so its filters apply.
     """
 
 
@@ -105,6 +116,11 @@ class OrdinalClassifier:
         The fitted head; with several candidates, the selected one.
     head_scores_ : dict of str to float
         Validation NLL of each candidate head at its selected epoch.
+    head_results_ : dict of str to dict
+        Training status of every candidate head, including those not selected:
+        ``valid_nll``, ``best_epoch``, ``epochs_run``, and ``stop_reason``. A
+        ``"max_epochs"`` stop means validation NLL was still improving when the
+        epoch limit ended training; `fit` then issues a `ConvergenceWarning`.
     predictor_ : Predictor
         The fitted model, for `save`, `evaluate`, and `calibration`.
     history_ : list of dict
@@ -172,6 +188,7 @@ class OrdinalClassifier:
     feature_names_in_: np.ndarray
     head_: str
     head_scores_: dict[str, float]
+    head_results_: dict[str, dict[str, Any]]
     predictor_: Predictor
     history_: list[dict[str, float]]
     best_epoch_: int
@@ -315,10 +332,31 @@ class OrdinalClassifier:
         }
         if len(candidates) == 1:
             result = fit(X_train, y_train, X_valid, y_valid, head=candidates[0], **options)
-            scores = {result.head: result.history[result.best_epoch - 1]["valid_nll"]}
+            results = {result.head: result}
         else:
             selection = select_head(X_train, y_train, X_valid, y_valid, heads=candidates, **options)
-            result, scores = selection.best, selection.scores
+            result, results = selection.best, selection.results
+        summaries: dict[str, dict[str, Any]] = {
+            head: {
+                "valid_nll": candidate.history[candidate.best_epoch - 1]["valid_nll"],
+                "best_epoch": candidate.best_epoch,
+                "epochs_run": candidate.epochs_run,
+                "stop_reason": candidate.stop_reason,
+            }
+            for head, candidate in results.items()
+        }
+        capped = [
+            head for head, summary in summaries.items() if summary["stop_reason"] == "max_epochs"
+        ]
+        if capped:
+            choice = " and the choice among heads" if len(summaries) > 1 else ""
+            warnings.warn(
+                f"Training of {', '.join(capped)} reached the epoch limit (epochs={self.epochs}) "
+                f"while validation NLL was still improving; the fit{choice} may change with a "
+                "larger epochs. See head_results_.",
+                _convergence_warning_type(),
+                stacklevel=2,
+            )
 
         self.classes_ = np.asarray(classes)
         self.n_features_in_ = result.predictor.model.n_features
@@ -327,7 +365,8 @@ class OrdinalClassifier:
         elif hasattr(self, "feature_names_in_"):
             del self.feature_names_in_
         self.head_ = result.head
-        self.head_scores_ = scores
+        self.head_scores_ = {head: summary["valid_nll"] for head, summary in summaries.items()}
+        self.head_results_ = summaries
         self.predictor_ = result.predictor
         self.history_ = result.history
         self.best_epoch_ = result.best_epoch
@@ -503,6 +542,65 @@ def _not_fitted_error_type() -> type[NotFittedError]:
         (NotFittedError, SklearnNotFittedError),
         {"__module__": __name__, "__doc__": NotFittedError.__doc__},
     )
+
+
+@functools.cache
+def _convergence_warning_type() -> type[ConvergenceWarning]:
+    """ConvergenceWarning, also deriving from scikit-learn's when it is installed."""
+    try:
+        from sklearn.exceptions import ConvergenceWarning as SklearnConvergenceWarning
+    except ModuleNotFoundError:
+        return ConvergenceWarning
+    return type(
+        "ConvergenceWarning",
+        (ConvergenceWarning, SklearnConvergenceWarning),
+        {"__module__": __name__, "__doc__": ConvergenceWarning.__doc__},
+    )
+
+
+_SCORER_SIGNS = {"nll": -1.0, "rps": -1.0, "accuracy": 1.0, "rank_mae": -1.0}
+
+
+class _OrdinalScorer:
+    """A picklable scikit-learn scorer; see `ordinal_scorer`."""
+
+    def __init__(self, metric: str) -> None:
+        self.metric = metric
+
+    def __call__(self, estimator: Any, X: ArrayLike, y: ArrayLike) -> float:
+        log_p = estimator.predict_log_proba(X)
+        scores = score_predictions(log_p, _target_vector(y), classes=estimator.classes_)
+        return _SCORER_SIGNS[self.metric] * scores[self.metric]
+
+    def __repr__(self) -> str:
+        return f"ordinal_scorer({self.metric!r})"
+
+
+def ordinal_scorer(metric: str = "nll") -> Callable[[Any, ArrayLike, ArrayLike], float]:
+    """A scikit-learn scorer that reads probability columns in the category order.
+
+    scikit-learn's probability metrics, such as ``scoring="neg_log_loss"``,
+    assume that probability columns follow the sorted labels. An
+    `OrdinalClassifier`'s columns follow its category order (`classes_`), so
+    for string labels whose order is not alphabetical those scorers pair
+    probabilities with the wrong categories. This scorer pairs them by
+    `classes_`, and works for a Pipeline that ends in the estimator.
+
+    Parameters
+    ----------
+    metric : {"nll", "rps", "accuracy", "rank_mae"}, default "nll"
+        A metric of `evaluate`. Scores follow scikit-learn's convention that
+        higher is better, so the losses are negated: "nll" returns the mean
+        log-likelihood, the same as `OrdinalClassifier.score`.
+
+    Examples
+    --------
+    >>> scoring = {"log_likelihood": ordinal_scorer("nll"), "rps": ordinal_scorer("rps")}
+    >>> GridSearchCV(model, grid, scoring=scoring, refit="log_likelihood")  # doctest: +SKIP
+    """
+    if metric not in _SCORER_SIGNS:
+        raise ValueError(f"Unknown metric {metric!r}; choose from {sorted(_SCORER_SIGNS)}.")
+    return _OrdinalScorer(metric)
 
 
 def _candidate_heads(head: str | Sequence[str]) -> tuple[str, ...]:

@@ -149,3 +149,57 @@ def test_invalid_verbose_is_rejected(data, verbose):
     X, y, V, v = data
     with pytest.raises(ValueError, match="verbose"):
         fit(X, y, V, v, classes=CLASSES, epochs=1, verbose=verbose)
+
+
+# -- minibatch weighting -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(LOSSES))
+def test_minibatches_average_to_the_weighted_training_risk(name):
+    """Row-count-weighted minibatch losses over a partition equal the full weighted mean.
+
+    The identity holds at fixed parameters for both the loss and its gradient, with
+    singleton batches, a zero-weight batch, and weights spanning six orders of
+    magnitude. Normalizing each batch by its own total weight would break it.
+    """
+    from flexible_ordinal.train import _minibatch_objective
+
+    generator = torch.Generator().manual_seed(4)
+    logits = torch.randn(12, 4, generator=generator, dtype=torch.float64, requires_grad=True)
+    ranks = torch.randint(0, 4, (12,), generator=generator)
+    w = torch.tensor(
+        [1e-3, 1e3, 0.0, 0.0, 2.0, 1.0, 5.0, 1e-3, 7.0, 3.0, 1e2, 1.0], dtype=torch.float64
+    )
+    relative = w / w.mean()
+    loss = LOSSES[name]
+
+    full = loss(torch.log_softmax(logits, dim=1), ranks, w)
+    (full_grad,) = torch.autograd.grad(full, logits)
+
+    total = torch.zeros((), dtype=torch.float64)
+    for rows in torch.arange(12).split([1, 1, 2, 3, 5]):  # rows 2 and 3 have zero weight
+        if relative[rows].sum() == 0:
+            continue  # fit skips such a batch; its contribution is zero
+        log_p = torch.log_softmax(logits[rows], dim=1)
+        batch = _minibatch_objective(loss, log_p, ranks[rows], relative[rows])
+        total = total + len(rows) / 12 * batch
+    (total_grad,) = torch.autograd.grad(total, logits)
+
+    torch.testing.assert_close(total, full)
+    torch.testing.assert_close(total_grad, full_grad)
+
+
+def test_weights_still_matter_with_one_row_per_batch():
+    """Normalizing within a one-row batch used to cancel every positive weight."""
+    X = np.array([[-1.0], [-0.5], [0.0], [0.5], [1.0], [1.5], [2.0]])
+    y = np.array([0, 1, 0, 1, 1, 0, 2])
+
+    def forecast(scale):
+        result = fit(
+            X, y, X, y, classes=(0, 1, 2), hidden_dims=(), epochs=1, batch_size=1,
+            optimizer="sgd", learning_rate=0.1, weight_decay=0.0, standardize=False,
+            sample_weight=np.where(y == 1, scale, 1.0),
+        )  # fmt: skip
+        return result.predictor.predict_proba(np.zeros((1, 1)))[0]
+
+    assert forecast(16.0)[1] > forecast(1.0)[1] + 0.02  # identical before the fix

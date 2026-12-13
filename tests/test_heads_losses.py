@@ -168,3 +168,18 @@ def test_unknown_head_and_loss_names_are_rejected():
         OrdinalModel(2, 3, head="coral")
     with pytest.raises(ValueError, match="Unknown loss"):
         fit([[0.0]], ["a"], [[0.0]], ["a"], classes=["a", "b"], loss="emd")
+
+
+def test_losses_stay_finite_at_exact_zero_masses():
+    """Selecting the observed side avoids 0 * log(0) for custom log probabilities."""
+    inf = float("inf")
+    log_p = torch.tensor([[0.0, -inf, -inf], [-inf, -inf, 0.0], [-inf, 0.0, -inf]])
+    ranks = torch.tensor([0, 2, 1])
+    for name, loss in LOSSES.items():
+        assert float(loss(log_p, ranks)) == 0.0, name
+
+
+def test_rps_keeps_a_small_survival_probability():
+    """(C - 1)^2 is computed as S^2, which survives when C rounds to one in float32."""
+    log_p = torch.tensor([[0.0, -30.0]])  # P(Y > first) = exp(-30)
+    assert float(rps(log_p, torch.tensor([0]))) == pytest.approx(np.exp(-60.0), rel=1e-4)

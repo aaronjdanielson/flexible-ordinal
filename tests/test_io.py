@@ -49,3 +49,27 @@ def test_an_unknown_checkpoint_format_is_rejected(tmp_path):
     torch.save(checkpoint, path)
     with pytest.raises(ValueError, match="Unsupported checkpoint format"):
         load(path)
+
+
+def test_numpy_architecture_arguments_round_trip(tmp_path):
+    """NumPy sizes and names are stored as plain Python values, so weights-only loading works."""
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(60, 3))
+    y = rng.integers(0, 3, size=60)
+    result = fit(
+        X, y, X, y, classes=np.arange(3), hidden_dims=np.array([4, 3]), head=np.str_("softmax"),
+        epochs=2,
+    )  # fmt: skip
+    model = result.predictor.model
+    assert model.hidden_dims == (4, 3) and all(type(width) is int for width in model.hidden_dims)
+    assert type(model.head_name) is str
+    save(result.predictor, tmp_path / "numpy.pt")
+    restored = load(tmp_path / "numpy.pt")
+    np.testing.assert_array_equal(restored.predict_proba(X), result.predictor.predict_proba(X))
+
+
+def test_fractional_sizes_are_rejected():
+    from flexible_ordinal import OrdinalModel
+
+    with pytest.raises(TypeError, match="must be integers"):
+        OrdinalModel(3, 4, hidden_dims=(8.5,))

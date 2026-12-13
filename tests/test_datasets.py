@@ -314,3 +314,43 @@ def test_gbm_module_reports_the_missing_extra_clearly():
     )
     out = _run_python(code)
     assert "flexible-ordinal[benchmark]" in out.stdout, out.stdout + out.stderr
+
+
+# --- split validation --------------------------------------------------------
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize("fractions", [(0.6, 0.2, 0.2), (0.5, 0.5), (0.7, 0.1, 0.1, 0.1)])
+@pytest.mark.parametrize("label_type", [int, str])
+def test_splits_contain_every_row_exactly_once(seed, fractions, label_type):
+    rng = np.random.default_rng(seed)
+    counts = [1, 2, 3, 4, 7, 40]  # rare categories included
+    ranks = rng.permutation(np.repeat(np.arange(len(counts)), counts))
+    classes = tuple(label_type(rank) if label_type is int else f"c{rank}" for rank in range(6))
+    y = np.asarray(classes, dtype=object if label_type is str else int)[ranks]
+    parts = ds.stratified_split(y, classes, fractions=fractions, seed=seed)
+    np.testing.assert_array_equal(np.sort(np.concatenate(parts)), np.arange(len(y)))
+
+
+@pytest.mark.parametrize(
+    ("classes", "message"),
+    [
+        ((0, 1), r"not in \(0, 1\)"),  # rows of class 2 would be dropped
+        ((0, 0, 1, 2), "unique"),  # rows of class 0 would be split twice
+        ((0, "1", 2), "string or integer labels"),
+    ],
+)
+def test_split_rejects_classes_that_would_drop_or_repeat_rows(classes, message):
+    with pytest.raises(ValueError, match=message):
+        ds.stratified_split(np.repeat([0, 1, 2], 4), classes, seed=0)
+
+
+@pytest.mark.parametrize("fractions", [(0.5, float("nan")), (float("inf"), 1.0), (0.5, 0.0)])
+def test_split_rejects_non_finite_or_zero_fractions(fractions):
+    with pytest.raises(ValueError, match="at least two positive shares, each finite"):
+        ds.stratified_split(np.repeat([0, 1], 5), (0, 1), fractions=fractions)
+
+
+def test_split_requires_a_label_vector():
+    with pytest.raises(ValueError, match="vector of labels"):
+        ds.stratified_split(np.zeros((6, 2), dtype=int), (0, 1))

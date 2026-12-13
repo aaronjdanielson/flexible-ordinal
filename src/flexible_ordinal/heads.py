@@ -281,19 +281,21 @@ class AdjacentCategoryHead(nn.Module):
         log[P(Y = k+1 | x) / P(Y = k | x)] = beta_k + f(x),    k = 1, ..., K-1,
 
     so log P(Y = k | x) = c_k + (k - 1) f(x) - log Z(x), with c_k = sum_{j<k} beta_j.
-    Each category's log probability is linear in the shared score with slope
-    equal to its rank: the conditional distribution is an exponential tilt of a
-    fixed base distribution over ranks. Raising f(x) shifts it upward in the
+    The log odds against the lowest category, c_k + (k - 1) f(x), are affine in
+    the shared score; the log probabilities are not, since Z(x) depends on f(x)
+    too, and d log P(Y = k | x) / d f(x) = k - E[Y | x] for ranks 1, ..., K.
+    The conditional distribution is an exponential tilt of a fixed base
+    distribution over ranks. Raising f(x) shifts it upward in the
     likelihood-ratio order, and hence stochastically, as under proportional
     odds; the shared effect acts on adjacent-category rather than cumulative
     log odds. This is the third classical ordinal family, beside the
     cumulative and the sequential (continuation-ratio) models.
 
-    beta_1 is anchored at zero, because adding a constant to f(x) and to every
-    beta_k leaves the distribution unchanged. The intercepts need no ordering
-    constraint. With boundary-specific weights in place of the shared score the
-    model would be a reparameterized softmax: the shared score is what makes it
-    a distinct, ordinal model.
+    beta_1 is anchored at zero, because adding a constant to f(x) and
+    subtracting it from every beta_k leaves the distribution unchanged. The
+    intercepts need no ordering constraint. With boundary-specific weights in
+    place of the shared score the model would be a reparameterized softmax: the
+    shared score is what makes it a distinct, ordinal model.
     """
 
     name = "adjacent"
@@ -386,9 +388,13 @@ class LogConcaveHead(nn.Module):
     log-concave distribution on the K ranks.
 
     The structural assumption is shape, not a link function: the head cannot
-    represent a conditionally bimodal outcome, such as polarized ratings, so a
-    comparison with the softmax control tests unimodality directly. The family
-    is closed under reversing the category order. It contains the binomial and
+    represent a conditionally bimodal outcome, such as polarized ratings.
+    Log-concavity is stronger than unimodality ((0.60, 0.25, 0.15) is unimodal
+    but not log-concave), so a comparison with the softmax control is a
+    predictive comparison under that stronger restriction, not a direct test
+    of unimodality. The family of distributions is closed under reversing the
+    category order; a given network need not be, because reversal turns the
+    first slope into a softplus of the outputs. It contains the binomial and
     Poisson shapes used by Beckham and Pal; the binomial needs decrements that
     vary with the rank but not with the input. It does not nest proportional
     odds, whose distributions can be bimodal when adjacent cutpoints are
@@ -409,7 +415,7 @@ class LogConcaveHead(nn.Module):
 
 
 class SConcaveHead(nn.Module):
-    """A unimodal head with a learned tail index: discrete s-concave distributions.
+    """A unimodal head with a learned shape parameter: discrete s-concave distributions.
 
     The log-concave head generalized by one global shape parameter s < 0: each
     input gets the weights (1 + s w_k)^(1/s), where w is the input's concave
@@ -418,8 +424,10 @@ class SConcaveHead(nn.Module):
     decaying tails, as when a sharp mode coexists with a floor of responses
     spread over every category. Every distribution stays unimodal.
 
-    s is shared by all inputs, so it describes the outcome rather than a row,
-    like the proportional-odds cutpoints, and is read from `shape`. It is
+    s is shared by all inputs, like the proportional-odds cutpoints, and is read
+    from `shape`. It is a learned deformation, not an identified tail index: a
+    distribution reachable at some s is reachable at every more negative s,
+    with larger outputs, so several values can fit the same probabilities. It is
     s = -softplus(raw_shape) - 1e-12; the small offset keeps the q-exponential
     away from its 0/0 limit, and is far below any difference the likelihood can
     detect. raw_shape is a parameter of the head itself, so it is not

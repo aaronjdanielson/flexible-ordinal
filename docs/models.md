@@ -56,7 +56,7 @@ Pass one of these names as `head=` to `fit()`.
 | `continuation` | `ContinuationHead` | Sequence of conditional continuation probabilities | Category probabilities follow a sequential factorization | CORN-style |
 | `adjacent` | `AdjacentCategoryHead` | Adjacent-category logits with a shared nonlinear score and global intercepts | All adjacent-category log odds share the same covariate effect | — |
 | `log_concave` | `LogConcaveHead` | Category log probabilities concave in the rank, with input-dependent shape | Every conditional distribution is unimodal (log-concave) | — |
-| `s_concave` | `SConcaveHead` | The log-concave head with one learned tail index | Every conditional distribution is unimodal (s-concave) | — |
+| `s_concave` | `SConcaveHead` | The log-concave head with one learned global shape parameter | Every conditional distribution is unimodal (s-concave) | — |
 | `softmax` | `SoftmaxHead` | Multiclass logits normalized by softmax | No explicit ordering constraint | softmax |
 
 `flexible_ordinal.HEADS` maps each name to its class.
@@ -125,17 +125,21 @@ $$
 $$
 
 so that $\log p_k(x)=c_k+(k-1)f_\theta(x)-\log Z(x)$ with
-$c_k=\sum_{j<k}\beta_j$. Each category's log probability is linear in the score,
-with slope equal to its rank: the conditional distribution is an exponential
-tilt of a fixed base distribution over the ranks. A larger score therefore makes
+$c_k=\sum_{j<k}\beta_j$. The log odds against the lowest category,
+$\log\{p_k(x)/p_1(x)\}=c_k+(k-1)f_\theta(x)$, are affine in the score with
+slope $k-1$; the log probabilities themselves are not, because the normalizer
+$Z(x)$ also depends on the score, and
+$\partial\log p_k(x)/\partial f_\theta(x)=k-\mathbb{E}[Y\mid x]$ for ranks
+$k=1,\ldots,K$. The conditional distribution is an exponential tilt of a fixed
+base distribution over the ranks. A larger score therefore makes
 the outcome larger in the likelihood-ratio order, and hence stochastically
 larger, as under proportional odds; the difference is that the shared effect
 acts on adjacent-category log odds instead of cumulative ones. This completes
 the three classical ordinal families: cumulative (`proportional_odds`),
 sequential (`continuation`), and adjacent-category.
 
-$\beta_1$ is anchored at zero, because adding a constant to $f_\theta$ and to every
-$\beta_k$ leaves the distribution unchanged. The intercepts need no ordering
+$\beta_1$ is anchored at zero, because adding a constant to $f_\theta$ and
+subtracting it from every $\beta_k$ leaves the distribution unchanged. The intercepts need no ordering
 constraint: any values give a valid distribution, normalized by a single
 log-sum-exp. Like the proportional-odds cutpoint gaps, the intercepts are not
 weight-decayed. With boundary-specific weights in place of the shared score the
@@ -168,15 +172,22 @@ side of it. The structural assumption is about shape rather than a link
 function:
 
 - It cannot represent a conditionally bimodal outcome, such as polarized ratings
-  with mass at both ends. Comparing it with the `softmax` control on validation
-  NLL tests unimodality directly.
+  with mass at both ends. Log-concavity is also stronger than unimodality:
+  $(0.60, 0.25, 0.15)$ is unimodal but not log-concave, because
+  $0.25^2<0.60\times0.15$. Comparing the head with the `softmax` control on
+  validation NLL is therefore a predictive comparison under a stronger shape
+  restriction, not a direct test of unimodality, and it also reflects
+  differences in parameterization and optimization.
 - The binomial distributions on the ranks are the special case with
   $s_1=\log(K-1)+\operatorname{logit}\pi$ and decrements
   $\log\{(K-k+1)k/((k-1)(K-k))\}$. These decrements vary with $k$ but not with
   $x$ or $\pi$, so a binomial head is a restricted version of this one.
   Decrements that are equal for every $k$ give a discrete normal shape
   instead, with log probabilities quadratic in the rank.
-- The family is closed under reversing the category order.
+- The family of distributions is closed under reversing the category order.
+  A given network need not be: reversal maps the first slope to minus the last
+  slope, a softplus of the outputs, so with `hidden_dims=()`, whose outputs are
+  affine in the features, the reversed fit is generally not representable.
 - It does not nest proportional odds, whose distributions can be bimodal when
   adjacent cutpoints are unevenly spaced, so the two heads are not ordered by
   flexibility.
@@ -184,7 +195,7 @@ function:
 It uses the same number of outputs per row as the continuation and cumulative
 heads.
 
-### S-concave (unimodal with a learned tail index)
+### S-concave (unimodal with a learned shape parameter)
 
 The s-concave head relaxes log-concavity by one global parameter. It builds the
 same concave sequence $w_k(x)$ as the log-concave head, shifts it so that
@@ -213,10 +224,18 @@ of $\exp$ used by the $t$-logistic and bi-tempered losses.
   for some $\gamma$. Shapes far from log-concave, however, need very negative
   $\gamma$ and very large network outputs, so the head is best read as
   log-concave with heavier tails, not as an unrestricted unimodal model.
-  $\gamma$ also trades off partly against the scale of $w$, so it is only weakly
-  identified when the data are close to log-concave.
-- Like the log-concave head, it is closed under reversing the category order
-  and cannot represent a polarized or bimodal outcome.
+- **Interpreting $\gamma$.** The fitted $\gamma$ is a learned deformation, not
+  an identified tail index of the population. For a positive probability vector,
+  let $q_k=p_k/\max_j p_j$. Whenever $q^{\gamma}$ is strictly convex in $k$, the
+  weights $w_k=(q_k^{\gamma}-1)/\gamma$ are concave and reproduce $p$ exactly,
+  and that remains true for every more negative $\gamma$. Several values of
+  $\gamma$ can therefore fit the same distributions, with larger outputs for
+  more negative values; the network, its initialization and weight decay
+  influence which one training settles on. The head can still predict well
+  when $\gamma$ is not identified.
+- Like the log-concave head, it cannot represent a polarized or bimodal
+  outcome, and its family, but not necessarily a given network, is closed
+  under reversing the category order.
 
 The head uses $K-1$ outputs per row plus the single global $\gamma$.
 

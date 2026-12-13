@@ -5,7 +5,10 @@
 The reported benchmark results, with their experimental protocol and limits on
 interpretation, are in the results report
 ([PDF](https://github.com/aaronjdanielson/flexible-ordinal/releases/latest/download/ordinal_results.pdf),
-[LaTeX source](ordinal_results.tex)).
+[LaTeX source](ordinal_results.tex)). That comparison is historical: it covers
+four neural heads (proportional odds, cumulative, continuation, and softmax)
+and the gradient-boosting baselines, and predates the adjacent, log-concave,
+and s-concave heads.
 
 ## Comparing heads on one dataset
 

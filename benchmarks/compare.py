@@ -13,6 +13,10 @@ is recorded as budget-limited and must not be compared against a converged one.
 
 This is a fixed-protocol runner, not a tuning search. Results from a handful of
 seeds on one public split are an orientation table, not evidence of a ranking.
+
+A failed fit is recorded rather than dropped: `records.json` keeps its error,
+`summary.csv` counts it and flags comparisons it leaves unpaired, and the runner
+exits with status 1 after writing every result.
 """
 
 import argparse
@@ -159,10 +163,17 @@ def _run_gbm(data, rows, order, loss, seed):
     original_columns = [list(order).index(label) for label in data.classes]
     log_p = predictor.log_proba[:, original_columns]
     return log_p, {
+        # The selected ensemble size, and the largest size the validation search
+        # evaluated before stopping; for Frank-Hall, the largest over thresholds.
         "best_epoch": predictor.best_iterations,
-        "epochs_run": predictor.best_iterations,
-        "budget_limited": predictor.best_iterations >= GBM_MAX_ITER,
+        "epochs_run": predictor.stages_run,
+        # As for the neural heads: the search reached the cap without a patience
+        # stop, whatever size it then selected.
+        "budget_limited": predictor.stop_reason == "max_iter",
+        "stop_reason": predictor.stop_reason,
         "parameters": 0,
+        # Frank-Hall only: the same three fields for each threshold model.
+        **({"gbm_thresholds": predictor.thresholds} if predictor.thresholds else {}),
         **{f"gbm_{k}": v for k, v in predictor.diagnostics.items()},
     }
 
@@ -176,6 +187,7 @@ def run_fit(data, rows, order, head, loss, seed, budget, directory):
     if head == "gbm":
         log_p, extra = _run_gbm(data, rows, order, loss, seed)
         from flexible_ordinal.evaluate import score_predictions
+        from flexible_ordinal.gbm import STAGE
 
         finite = np.isfinite(
             log_p[np.arange(len(log_p)), [list(data.classes).index(v) for v in data.y[test]]]
@@ -221,7 +233,12 @@ def run_fit(data, rows, order, head, loss, seed, budget, directory):
         }
         (directory / "run.json").write_text(
             json.dumps(
-                {**record, "original_classes": list(data.classes), "versions": library_versions()},
+                {
+                    **record,
+                    "budget": {"max_iter": GBM_MAX_ITER, "patience": GBM_PATIENCE, "stage": STAGE},
+                    "original_classes": list(data.classes),
+                    "versions": library_versions(),
+                },
                 indent=2,
                 default=str,
             )
@@ -278,6 +295,7 @@ def run_fit(data, rows, order, head, loss, seed, budget, directory):
         # Early stopping never fired: the budget bound the run, not convergence.
         # (stop_reason also separates a patience stop on the final allowed epoch.)
         "budget_limited": result.stop_reason == "max_epochs",
+        "stop_reason": result.stop_reason,
         "parameters": sum(p.numel() for p in result.predictor.model.parameters()),
         "seconds": round(time.time() - started, 2),
         **{key: metrics[key] for key in METRICS},
@@ -288,7 +306,6 @@ def run_fit(data, rows, order, head, loss, seed, budget, directory):
         json.dumps(
             {
                 **record,
-                "stop_reason": result.stop_reason,
                 "budget": {"epochs": epochs, "batch_size": batch_size, "patience": patience},
                 "original_classes": list(data.classes),
                 "versions": library_versions(),
@@ -306,20 +323,44 @@ def aggregate(records):
     Collapsing permutations first is what the benchmark design requires: the
     permuted fits of one dataset are repeated measurements of that dataset, not
     independent replicates, and averaging them last would overstate precision.
+
+    Failed fits (records with an "error") contribute no metrics, but they stay
+    visible: `n_failed` counts them, a configuration whose every fit failed still
+    gets a row with NaN metrics, and `incomplete_pairs` marks every row of a block
+    (one dataset, training fraction, and order kind) in which some configuration
+    lacks a result for an (order, seed) cell that another one has. Rows of such a
+    block are averaged over different cells, so they are not a paired comparison.
     """
     done = [r for r in records if "nll" in r]
+    failed = [r for r in records if "error" in r]
+
+    def kind_of(record):
+        return "natural" if record["order_name"] == "natural" else "permuted"
+
+    blocks = {}
+    for record in records:
+        blocks.setdefault((record["dataset"], record["fraction"], kind_of(record)), []).append(
+            record
+        )
+    incomplete = set()
+    for block, members in blocks.items():
+        configurations = {(r["head"], r["loss"]) for r in members}
+        cells = {(r["order_name"], r["init_seed"]) for r in members}
+        results = {(r["head"], r["loss"], r["order_name"], r["init_seed"]) for r in members}
+        results -= {(r["head"], r["loss"], r["order_name"], r["init_seed"]) for r in failed}
+        if any((*c, *cell) not in results for c in configurations for cell in cells):
+            incomplete.add(block)
+
     summary = []
-    keys = {(r["dataset"], r["fraction"], r["head"], r["loss"]) for r in done}
+    keys = {(r["dataset"], r["fraction"], r["head"], r["loss"]) for r in records}
     for dataset, fraction, head, loss in sorted(keys):
-        group = [
-            r
-            for r in done
-            if (r["dataset"], r["fraction"], r["head"], r["loss"])
-            == (dataset, fraction, head, loss)
-        ]
+        key = (dataset, fraction, head, loss)
+        group = [r for r in done if (r["dataset"], r["fraction"], r["head"], r["loss"]) == key]
+        errors = [r for r in failed if (r["dataset"], r["fraction"], r["head"], r["loss"]) == key]
         for kind in ("natural", "permuted"):
-            subset = [r for r in group if (r["order_name"] == "natural") == (kind == "natural")]
-            if not subset:
+            subset = [r for r in group if kind_of(r) == kind]
+            n_failed = sum(kind_of(r) == kind for r in errors)
+            if not subset and not n_failed:
                 continue
             per_seed = {}
             for record in subset:  # collapse permutations within a seed
@@ -336,16 +377,21 @@ def aggregate(records):
                 "order": kind,
                 "n_seeds": len(per_seed),
                 "n_fits": len(subset),
+                "n_failed": n_failed,
+                "incomplete_pairs": (dataset, fraction, kind) in incomplete,
                 "budget_limited": any(r["budget_limited"] for r in subset),
             }
             for metric, values in seed_means.items():
                 finite = [v for v in values if np.isfinite(v)]
                 # An infinite score is a real result (a zero-probability observed
                 # category), so it is reported rather than dropped; the spread is
-                # only defined over the finite runs.
-                row[f"{metric}_mean"] = (
-                    float(np.mean(values)) if len(finite) == len(values) else float("inf")
-                )
+                # only defined over the finite runs. No values: every fit failed.
+                if not values:
+                    row[f"{metric}_mean"] = float("nan")
+                elif len(finite) == len(values):
+                    row[f"{metric}_mean"] = float(np.mean(values))
+                else:
+                    row[f"{metric}_mean"] = float("inf")
                 row[f"{metric}_sd"] = float(np.std(finite, ddof=0)) if finite else float("nan")
                 row[f"{metric}_n_infinite"] = len(values) - len(finite)
             summary.append(row)
@@ -485,10 +531,18 @@ def main():
     )
     if any(r.get("budget_limited") for r in records):
         print(
-            "WARNING: some fits ended on the epoch cap rather than by early "
-            "stopping. Comparing a budget-limited fit against a converged one "
+            "WARNING: some fits ended on the epoch or iteration cap rather than by "
+            "early stopping. Comparing a budget-limited fit against a converged one "
             "measures the budget, not the model."
         )
+    if failures:
+        # Exit nonzero so automated callers cannot mistake a partial run for a
+        # complete one; every result, including the errors, is already written.
+        print(
+            f"ERROR: {len(failures)} fit(s) failed. See the 'error' entries in "
+            "records.json and the n_failed and incomplete_pairs columns of summary.csv."
+        )
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

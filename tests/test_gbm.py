@@ -6,7 +6,7 @@ import pytest
 pytest.importorskip("sklearn")
 
 from flexible_ordinal import evaluate
-from flexible_ordinal.gbm import fit_multiclass_gbm, fit_ordinal_gbm
+from flexible_ordinal.gbm import STAGE, fit_multiclass_gbm, fit_ordinal_gbm
 
 
 @pytest.fixture(scope="module")
@@ -100,3 +100,52 @@ def test_floor_must_be_a_probability_below_one(floor, data):
     X_tr, y_tr, X_va, y_va, _, _ = data
     with pytest.raises(ValueError, match="floor"):
         fit_ordinal_gbm(X_tr, y_tr, X_va, y_va, classes=(0, 1, 2), floor=floor)
+
+
+# --- search bookkeeping ------------------------------------------------------
+
+
+def test_search_length_is_recorded_separately_from_the_selected_size(data):
+    # Regression: the runner reported the selected size as the number of stages
+    # evaluated. A patience stop evaluates `patience` stages past the best one.
+    X_tr, y_tr, X_va, y_va, _, _ = data
+    gbm = fit_multiclass_gbm(X_tr, y_tr, X_va, y_va, classes=(0, 1, 2), max_iter=500, patience=2)
+    assert gbm.stop_reason == "patience"
+    assert gbm.stages_run == gbm.history[-1]["iterations"] < 500
+    assert gbm.stages_run == gbm.best_iterations + 2 * STAGE
+
+
+def test_a_search_that_reaches_max_iter_says_so(data):
+    X_tr, y_tr, X_va, y_va, _, _ = data
+    gbm = fit_multiclass_gbm(X_tr, y_tr, X_va, y_va, classes=(0, 1, 2), max_iter=60, patience=100)
+    assert (gbm.stop_reason, gbm.stages_run) == ("max_iter", 60)
+    assert gbm.best_iterations <= 60
+    assert gbm.thresholds == []
+
+
+def test_frank_hall_records_each_threshold_search(data):
+    X_tr, y_tr, X_va, y_va, _, _ = data
+    gbm = fit_ordinal_gbm(X_tr, y_tr, X_va, y_va, classes=(0, 1, 2, 3), max_iter=500, patience=1)
+    fitted, constant = gbm.thresholds[:2], gbm.thresholds[2]
+    assert [t["above"] for t in gbm.thresholds] == [0, 1, 2]
+    for search, history in zip(fitted, gbm.history[:2], strict=True):
+        assert search["stop_reason"] == "patience"
+        assert search["stages_run"] == history[-1]["iterations"]
+        assert search["stages_run"] == search["best_iterations"] + STAGE
+    # No training row has category 3, so the last threshold needs no model.
+    assert constant == {
+        "above": 2,
+        "best_iterations": 0,
+        "stages_run": 0,
+        "stop_reason": "constant",
+    }
+    assert gbm.best_iterations == max(t["best_iterations"] for t in gbm.thresholds)
+    assert gbm.stages_run == max(t["stages_run"] for t in gbm.thresholds)
+    assert gbm.stop_reason == "patience"
+
+
+def test_frank_hall_is_budget_limited_if_any_threshold_reaches_max_iter(data):
+    X_tr, y_tr, X_va, y_va, _, _ = data
+    gbm = fit_ordinal_gbm(X_tr, y_tr, X_va, y_va, classes=(0, 1, 2), max_iter=50, patience=100)
+    assert {t["stop_reason"] for t in gbm.thresholds} == {"max_iter"}
+    assert (gbm.stop_reason, gbm.stages_run) == ("max_iter", 50)

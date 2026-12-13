@@ -24,20 +24,43 @@ class SupportsLogProba(Protocol):
     def predict_log_proba(self, X: Any) -> np.ndarray: ...
 
 
-def evaluate(predictor: SupportsLogProba, X: ArrayLike, y: ArrayLike) -> dict[str, float]:
+class SupportsFittedLogProba(Protocol):
+    """A fitted estimator: `OrdinalClassifier`, or a scikit-learn Pipeline ending in one."""
+
+    classes_: Any
+
+    def predict_log_proba(self, X: Any) -> np.ndarray: ...
+
+
+def _classes_of(predictor: SupportsLogProba | SupportsFittedLogProba) -> tuple[Label, ...]:
+    """The column order: a fitted estimator's ``classes_``, else ``classes``.
+
+    An estimator also has a ``classes`` constructor argument, which is None when
+    the order was inferred, so ``classes_`` is checked first.
+    """
+    fitted = getattr(predictor, "classes_", None)
+    return class_order(fitted if fitted is not None else getattr(predictor, "classes", None))
+
+
+def evaluate(
+    predictor: SupportsLogProba | SupportsFittedLogProba, X: ArrayLike, y: ArrayLike
+) -> dict[str, float]:
     """Score predictions for held-out rows.
 
     NLL is computed directly from stable log probabilities. Rank MAE uses positions
     in the explicit class order, not numerical distances between class labels.
+    Every row counts equally; there are no row weights.
 
     Parameters
     ----------
-    predictor : Predictor or compatible
-        Any object with ``predict_log_proba(X)`` and ``classes``.
+    predictor : Predictor, OrdinalClassifier, or compatible
+        Any object with ``predict_log_proba(X)`` and either ``classes_`` (a
+        fitted estimator, or a scikit-learn Pipeline ending in one) or
+        ``classes``.
     X : array-like of shape (n_rows, n_features)
         Held-out features.
     y : array-like of shape (n_rows,)
-        Held-out labels, each one of ``predictor.classes``.
+        Held-out labels, each one of the predictor's classes.
 
     Returns
     -------
@@ -48,8 +71,9 @@ def evaluate(predictor: SupportsLogProba, X: ArrayLike, y: ArrayLike) -> dict[st
         ``rank_mae``: mean absolute rank error of the median-rule prediction.
         Lower is better for all but accuracy.
     """
-    log_p = predictor.predict_log_proba(X)
-    return _scores(log_p, labels(y, predictor.classes, len(log_p)).numpy())
+    classes = _classes_of(predictor)
+    log_p = np.ascontiguousarray(predictor.predict_log_proba(X), dtype=np.float64)
+    return _scores(log_p, labels(y, classes, len(log_p)).numpy())
 
 
 def _scores(log_p: np.ndarray, ranks: np.ndarray) -> dict[str, float]:
@@ -76,7 +100,8 @@ class StoredPredictions:
     """
 
     def __init__(self, log_proba: ArrayLike, classes: Sequence[Label]) -> None:
-        self.log_proba: np.ndarray = np.asarray(log_proba, dtype=np.float64)
+        # A contiguous copy if needed: torch rejects negative strides, as in X[:, ::-1].
+        self.log_proba: np.ndarray = np.ascontiguousarray(log_proba, dtype=np.float64)
         if self.log_proba.ndim != 2:
             raise ValueError("log_proba must be a (rows, K) matrix.")
         self.classes: tuple[Label, ...] = class_order(classes)
@@ -98,7 +123,8 @@ def score_predictions(
 ) -> dict[str, float]:
     """Score saved (rows, K) log probabilities without refitting anything.
 
-    Returns the same metrics as `evaluate`. Columns must follow `classes`.
+    Returns the same metrics as `evaluate`, with every row counted equally.
+    Columns must follow `classes`.
     """
     stored = StoredPredictions(log_proba, classes)
     return _scores(stored.log_proba, labels(y, stored.classes, len(stored.log_proba)).numpy())
@@ -145,10 +171,13 @@ def calibration(
     Y == class. Both are reported because good cumulative calibration does not
     imply accurate rare-class mass.
 
-    The scalar summaries are bin-dependent and have a small-sample floor: a
-    perfectly calibrated predictor still scores roughly 0.085 at n=98 with K=9,
-    0.057 at n=200 with K=5, and 0.008 at n=20000. Compare them only at equal n,
-    and prefer the returned bin tables to the scalars.
+    The scalar summaries depend on the binning and are biased upward in finite
+    samples: a perfectly calibrated predictor usually still shows a positive
+    gap. Its size depends on the number of rows, bins, and categories and on
+    how the forecasts are distributed (deterministic, correct forecasts show
+    none), so there is no generic threshold for a good score. Compare the
+    scalars only between predictors scored on the same rows, and prefer the
+    returned bin tables. Every row counts equally; there are no row weights.
 
     Parameters
     ----------

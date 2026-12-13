@@ -56,7 +56,8 @@ def features(X: ArrayLike, n_features: int | None = None, name: str = "X") -> to
             ) from error
     if array.dtype.kind not in "biuf":
         raise ValueError(f"Encode categorical predictors in {name} as numeric columns first.")
-    tensor = torch.tensor(array, dtype=torch.float64)
+    # torch rejects negative strides, as in X[::-1]; copy only when needed.
+    tensor = torch.tensor(np.ascontiguousarray(array), dtype=torch.float64)
     if not torch.isfinite(tensor).all():
         raise ValueError(
             f"{name} must contain finite values, without NaN or inf; "
@@ -82,7 +83,7 @@ def weights(sample_weight: ArrayLike, n_rows: int, name: str = "sample_weight") 
         )
     if array.dtype.kind not in "biuf":
         raise ValueError(f"{name} must be numeric.")
-    tensor = torch.tensor(array, dtype=torch.float64)
+    tensor = torch.tensor(np.ascontiguousarray(array), dtype=torch.float64)
     if not torch.isfinite(tensor).all() or (tensor < 0).any():
         raise ValueError(f"{name} must be finite and nonnegative.")
     if not tensor.sum() > 0:
@@ -90,8 +91,11 @@ def weights(sample_weight: ArrayLike, n_rows: int, name: str = "sample_weight") 
     return tensor
 
 
-def class_order(classes: Sequence[Label] | ArrayLike) -> tuple[Label, ...]:
+def class_order(classes: Sequence[Label] | ArrayLike, minimum: int = 2) -> tuple[Label, ...]:
     """Require a known, unique sequence of either string or integer labels.
+
+    A model needs at least two categories; `minimum` lowers that for callers,
+    such as the splitter, that also accept a single one.
 
     Element types are checked by value rather than by NumPy dtype, so an object
     array of strings is as acceptable as a fixed-width one. Booleans are not
@@ -102,16 +106,21 @@ def class_order(classes: Sequence[Label] | ArrayLike) -> tuple[Label, ...]:
     checkpoint holding them could not be reopened by ``torch.load`` with
     ``weights_only=True``.
     """
+    message = (
+        "classes must be at least two ordered string or integer labels."
+        if minimum >= 2
+        else "classes must be a sequence of string or integer labels."
+    )
     array = np.asarray(classes, dtype=object)
-    if array.ndim != 1 or len(array) < 2:
-        raise ValueError("classes must be at least two ordered string or integer labels.")
+    if array.ndim != 1 or len(array) < max(minimum, 1):
+        raise ValueError(message)
     values = tuple(
         value.item() if isinstance(value, np.generic) else value for value in array.tolist()
     )
     strings = all(isinstance(value, str) for value in values)
     integers = all(isinstance(value, int) and not isinstance(value, bool) for value in values)
     if not (strings or integers):
-        raise ValueError("classes must be at least two ordered string or integer labels.")
+        raise ValueError(message)
     if len(set(values)) != len(values):
         raise ValueError("classes must be unique and listed from lowest to highest.")
     return values

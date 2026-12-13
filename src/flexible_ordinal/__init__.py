@@ -7,7 +7,7 @@ proper scoring rules. `OrdinalClassifier` wraps them in a scikit-learn-style
 estimator; `fit` and `select_head` are the lower-level functions underneath.
 """
 
-from .estimator import OrdinalClassifier
+from .estimator import OrdinalClassifier, ordinal_scorer
 from .evaluate import calibration, evaluate, score_predictions
 from .heads import HEADS
 from .io import load, save
@@ -33,6 +33,7 @@ __all__ = [
     "evaluate",
     "fit",
     "load",
+    "ordinal_scorer",
     "save",
     "score_predictions",
     "select_head",

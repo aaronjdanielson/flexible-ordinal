@@ -30,6 +30,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .data import class_order, labels
+
 if TYPE_CHECKING:
     from numpy.typing import ArrayLike
 
@@ -399,11 +401,11 @@ def stratified_split(
     Parameters
     ----------
     y : array-like of shape (n_rows,)
-        Category labels.
+        Category labels, each one of `classes`.
     classes : sequence of labels
-        Every category to split. Each must occur in ``y``.
+        Every category, listed once. Each must occur in ``y``.
     fractions : sequence of float, default (0.6, 0.2, 0.2)
-        Positive relative split sizes; normalized to sum to one. Integer
+        Positive, finite relative split sizes; normalized to sum to one. Integer
         rounding and the coverage rules above take precedence over exact shares.
     seed : int, default 0
         Seed for the per-class shuffles.
@@ -412,16 +414,33 @@ def stratified_split(
     -------
     tuple of ndarray
         One sorted array of row indices per fraction, e.g. ``(train, valid, test)``.
+        Together they contain every row exactly once.
+
+    Raises
+    ------
+    ValueError
+        Repeated classes, a label in `y` that is not in `classes`, a class
+        with no rows, or invalid fractions. Each would otherwise drop rows
+        or place a row in more than one split.
     """
-    if len(fractions) < 2 or any(f <= 0 for f in fractions):
-        raise ValueError("fractions must be at least two positive shares.")
-    total = float(sum(fractions))
-    shares = [f / total for f in fractions]
+    shares_in = np.asarray(fractions, dtype=np.float64)
+    valid = shares_in.ndim == 1 and len(shares_in) >= 2
+    if not (valid and np.isfinite(shares_in).all() and (shares_in > 0).all()):
+        raise ValueError(
+            f"fractions must be at least two positive shares, each finite; got {fractions!r}."
+        )
+    total = float(shares_in.sum())
+    shares = [float(f) / total for f in shares_in]
+    classes = class_order(classes, minimum=1)
+    # Every row maps to exactly one class, so no row is dropped or repeated.
+    y_array = np.asarray(y)
+    if y_array.ndim != 1:
+        raise ValueError(f"y must be a vector of labels; got shape {y_array.shape}.")
+    ranks = labels(y_array, classes, len(y_array), name="y").numpy()
     rng = np.random.default_rng(seed)
     buckets: list[list[np.ndarray]] = [[] for _ in shares]
-    y = np.asarray(y)
-    for label in classes:
-        rows = np.flatnonzero(y == label)
+    for rank, label in enumerate(classes):
+        rows = np.flatnonzero(ranks == rank)
         if len(rows) == 0:
             raise ValueError(f"Class {label!r} has no observations.")
         rng.shuffle(rows)

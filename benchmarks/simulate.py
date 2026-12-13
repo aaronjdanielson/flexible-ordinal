@@ -7,15 +7,24 @@ truth on a large test sample,
     excess = mean_i sum_k p_k(x_i) [log p_k(x_i) - log q_k(x_i)],
 
 which is the test NLL minus the irreducible entropy. Zero is perfect recovery.
-Unlike real-data NLL, this separates the approximation error of a head's
-structural assumption (the excess that remains with plenty of data) from
-estimation error (the excess that shrinks with n).
+Unlike real-data NLL, it integrates out the noise of the test labels. It does
+not separate the sources of error: the excess of any one fit combines the
+approximation error of a head's structural assumption with estimation,
+regularization, and optimization error. Comparing sample sizes suggests which
+dominates (approximation error is the part that does not shrink with n), but
+a single fit cannot attribute its excess.
 
 Scenarios span the shapes ordinal outcomes take in practice: the home ground of
 each implemented head (proportional odds, location-scale cumulative,
-continuation ratio, adjacent category, log-concave), shapes that no implemented
-ordinal head contains (uniform floor, middle-category inflation, polarized and
-interior bimodality, heavy open-ended tails), and an unordered control.
+continuation ratio, adjacent category, log-concave), shapes that fall wholly
+or partly outside the families of the restricted heads (a uniform floor, which
+is unimodal but not log-concave; middle-category inflation; polarized and
+interior bimodality; heavy open-ended tails that put mass on both end
+categories), and an unordered control. With freely varying per-row outputs,
+the cumulative and continuation heads, like softmax, can represent any
+strictly positive category vector, so these generators are stress tests for
+the restricted heads (proportional odds, adjacent, log-concave, s-concave),
+not shapes that every ordinal head excludes.
 
 Every head sees identical train, validation, and test rows for a given
 (scenario, n, seed), so differences are paired.

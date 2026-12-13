@@ -1,13 +1,22 @@
 """OrdinalClassifier: the scikit-learn-style estimator."""
 
 import pickle
+import warnings
 
 import numpy as np
 import pytest
 
-from flexible_ordinal import HEADS, OrdinalClassifier, evaluate, fit
+from flexible_ordinal import (
+    HEADS,
+    OrdinalClassifier,
+    calibration,
+    evaluate,
+    fit,
+    ordinal_scorer,
+    score_predictions,
+)
 from flexible_ordinal.datasets import stratified_split
-from flexible_ordinal.estimator import NotFittedError
+from flexible_ordinal.estimator import ConvergenceWarning, NotFittedError
 
 CLASSES = ("low", "mid", "high")
 FAST = {"hidden_dims": (8,), "epochs": 15, "patience": 5}
@@ -279,3 +288,105 @@ def test_cross_val_score_uses_the_mean_log_likelihood(data):
     scores = cross_val_score(OrdinalClassifier(classes=CLASSES, **FAST), X, y, cv=3)
     assert scores.shape == (3,)
     assert np.isfinite(scores).all() and (scores < 0).all()
+
+
+# -- training status -------------------------------------------------------------------
+
+
+def test_every_candidate_reports_its_training_status(data):
+    X, y, _ = data
+    heads = ["proportional_odds", "softmax"]
+    with pytest.warns(ConvergenceWarning, match="reached the epoch limit") as record:
+        model = OrdinalClassifier(
+            head=heads, classes=CLASSES, hidden_dims=(4,), epochs=2, patience=50
+        ).fit(X, y)
+    assert "choice among heads" in str(record[0].message)
+    assert list(model.head_results_) == heads
+    for head, summary in model.head_results_.items():
+        assert summary["stop_reason"] == "max_epochs"
+        assert summary["epochs_run"] == 2
+        assert summary["best_epoch"] in (1, 2)
+        assert summary["valid_nll"] == model.head_scores_[head]
+    sklearn_exceptions = pytest.importorskip("sklearn.exceptions")
+    assert issubclass(record[0].category, sklearn_exceptions.ConvergenceWarning)
+
+
+def test_early_stopping_does_not_warn(data):
+    X, y, _ = data
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ConvergenceWarning)
+        model = OrdinalClassifier(
+            classes=CLASSES, hidden_dims=(4,), epochs=2000, patience=3, learning_rate=0.05
+        ).fit(X, y)
+    assert model.head_results_[model.head_]["stop_reason"] == "patience"
+
+
+# -- evaluation and scoring ------------------------------------------------------------
+
+
+def test_evaluate_accepts_a_fitted_estimator_with_inferred_classes(data):
+    X, _, y_int = data
+    model = OrdinalClassifier(**FAST).fit(X, y_int)  # classes=None; classes_ inferred
+    assert evaluate(model, X, y_int) == evaluate(model.predictor_, X, y_int)
+    pipeline_module = pytest.importorskip("sklearn.pipeline")
+    preprocessing = pytest.importorskip("sklearn.preprocessing")
+    pipeline = pipeline_module.make_pipeline(
+        preprocessing.StandardScaler(), OrdinalClassifier(**FAST)
+    ).fit(X, y_int)
+    assert set(evaluate(pipeline, X, y_int)) == {"nll", "rps", "accuracy", "rank_mae"}
+
+
+def test_reversed_views_are_accepted(data, fitted):
+    """NumPy views with negative strides, such as X[::-1], reach torch as copies."""
+    X, y, _ = data
+    np.testing.assert_allclose(
+        fitted.predict_proba(X[::-1]), fitted.predict_proba(X)[::-1], rtol=1e-6
+    )
+    fit(
+        X[::-1],
+        y[::-1],
+        X[:, ::-1][:50, ::-1],
+        y[:50],
+        classes=CLASSES,
+        sample_weight=np.ones(300)[::-1],
+        **FAST,
+    )
+    log_p = fitted.predict_log_proba(X)
+    forward = score_predictions(log_p, y, classes=CLASSES)
+    backward = score_predictions(log_p[:, ::-1], y, classes=CLASSES[::-1])
+    for metric in ("nll", "rps", "accuracy"):
+        assert backward[metric] == pytest.approx(forward[metric])
+    calibration(log_p[:, ::-1], y, classes=CLASSES[::-1])
+
+
+def test_ordinal_scorer_pairs_columns_with_the_category_order(data, fitted):
+    metrics = pytest.importorskip("sklearn.metrics")
+    X, y, _ = data
+    # CLASSES are not in alphabetical order, so scikit-learn's own scorer, which
+    # assumes sorted columns, misreads the probabilities. ordinal_scorer does not.
+    assert ordinal_scorer("nll")(fitted, X, y) == pytest.approx(fitted.score(X, y))
+    assert metrics.get_scorer("neg_log_loss")(fitted, X, y) != pytest.approx(fitted.score(X, y))
+    scores = evaluate(fitted, X, y)
+    assert ordinal_scorer("rps")(fitted, X, y) == pytest.approx(-scores["rps"])
+    assert ordinal_scorer("rank_mae")(fitted, X, y) == pytest.approx(-scores["rank_mae"])
+    assert ordinal_scorer("accuracy")(fitted, X, y) == pytest.approx(scores["accuracy"])
+    restored = pickle.loads(pickle.dumps(ordinal_scorer("rps")))
+    assert restored(fitted, X, y) == ordinal_scorer("rps")(fitted, X, y)
+    assert repr(restored) == "ordinal_scorer('rps')"
+    with pytest.raises(ValueError, match="Unknown metric 'log_loss'"):
+        ordinal_scorer("log_loss")
+
+
+def test_ordinal_scorers_in_a_multi_metric_grid_search(data):
+    model_selection = pytest.importorskip("sklearn.model_selection")
+    X, y, _ = data
+    search = model_selection.GridSearchCV(
+        OrdinalClassifier(classes=CLASSES, **FAST),
+        {"head": ["proportional_odds", "adjacent"]},
+        cv=3,
+        scoring={"log_likelihood": ordinal_scorer(), "rps": ordinal_scorer("rps")},
+        refit="log_likelihood",
+    ).fit(X, y)
+    assert {"mean_test_log_likelihood", "mean_test_rps"} <= set(search.cv_results_)
+    best = int(np.argmax(search.cv_results_["mean_test_log_likelihood"]))
+    assert search.best_params_ == search.cv_results_["params"][best]

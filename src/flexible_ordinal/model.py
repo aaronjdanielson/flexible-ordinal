@@ -11,6 +11,7 @@ v0.1.0 proportional-odds model exactly.
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
@@ -43,13 +44,23 @@ class OrdinalModel(nn.Module):
         dtype: torch.dtype | None = None,
     ) -> None:
         super().__init__()
+        # Plain Python values, whatever the caller passed (np.int64, np.str_, an
+        # array of widths): `save` stores them, and weights-only loading rejects
+        # NumPy objects. operator.index also refuses fractional sizes.
+        try:
+            n_features, n_classes = operator.index(n_features), operator.index(n_classes)
+            hidden_dims = tuple(operator.index(width) for width in hidden_dims)
+        except TypeError as error:
+            raise TypeError("n_features, n_classes, and hidden_dims must be integers.") from error
         if n_features < 1 or n_classes < 2 or any(width < 1 for width in hidden_dims):
             raise ValueError("Require positive feature/hidden sizes and at least two classes.")
+        if isinstance(head, str):
+            head = str(head)
         self.n_features = n_features
         self.n_classes = n_classes
-        self.hidden_dims = tuple(hidden_dims)
+        self.hidden_dims = hidden_dims
         self.head_name = head
-        self.head_options = dict(head_options or {})
+        self.head_options = {str(key): value for key, value in (head_options or {}).items()}
 
         layers = []
         width = n_features

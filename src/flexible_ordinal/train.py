@@ -19,7 +19,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 from .data import Label, class_order, features, labels, weights
-from .losses import make_loss
+from .losses import Loss, make_loss
 from .losses import nll as nll_loss
 from .losses import rps as rps_loss
 from .model import OrdinalModel
@@ -165,9 +165,13 @@ def fit(
     sample_weight : array-like of shape (n_train_rows,), optional
         Nonnegative weights for the training rows, such as survey weights. The
         training objective becomes the weighted mean ``sum(w * loss) / sum(w)``
-        within each minibatch, and the reported training scores are weighted the
-        same way. Feature standardization stays unweighted. Every category needs
-        a positive total weight.
+        over the training rows: each minibatch contributes
+        ``sum(w_i * loss_i) / (batch rows * mean(w))``, with the mean taken over
+        all training rows, whose expectation over a uniformly drawn minibatch is
+        that weighted mean. The reported training scores are weighted means over
+        all training rows. Minibatches whose rows all have zero weight are
+        skipped, with no optimizer step. Feature standardization stays
+        unweighted. Every category needs a positive total weight.
     sample_weight_valid : array-like of shape (n_valid_rows,), optional
         Nonnegative weights for the validation rows. Checkpoint selection and
         early stopping then use the weighted validation NLL.
@@ -236,7 +240,8 @@ def fit(
 
     # The shuffle order depends only on the seed and the row count, so weighted and
     # unweighted fits see the same minibatches.
-    tensors = (X, y) if w is None else (X, y, w)
+    # Relative weights, normalized once over all training rows in float64.
+    tensors = (X, y) if w is None else (X, y, w / w.mean())
     loader = DataLoader(
         TensorDataset(*tensors),
         batch_size=batch_size,
@@ -288,10 +293,9 @@ def fit(
             if w is not None and not batch[2].sum() > 0:
                 continue  # every row in this minibatch has zero weight
             optim.zero_grad(set_to_none=True)
-            if w is None:
-                batch_loss = objective(model(xb), yb)
-            else:
-                batch_loss = objective(model(xb), yb, batch[2])
+            batch_loss = _minibatch_objective(
+                objective, model(xb), yb, None if w is None else batch[2]
+            )
             if not torch.isfinite(batch_loss):
                 raise FloatingPointError(
                     "Nonfinite training loss; inspect inputs and learning rate."
@@ -347,6 +351,28 @@ def fit(
         loss,
         stop_reason,
     )
+
+
+def _minibatch_objective(
+    objective: Loss,
+    log_p: torch.Tensor,
+    targets: torch.Tensor,
+    relative_weights: torch.Tensor | None,
+) -> torch.Tensor:
+    """Training loss for one minibatch.
+
+    Without weights this is the objective's mean over the batch rows. With
+    relative weights ``r_i = w_i / mean(w)``, the mean taken over all training
+    rows, it is ``sum(r_i * loss_i) / batch_rows``. Its expectation over a
+    uniformly drawn minibatch is the weighted mean loss over all training rows,
+    ``sum(w * loss) / sum(w)``. Normalizing within each batch instead, by the
+    batch's own total weight, would give every batch equal influence whatever
+    its weight, and with one row per batch would cancel the weights entirely.
+    """
+    if relative_weights is None:
+        return objective(log_p, targets)
+    # The objective returns sum(r * loss) / sum(r); rescale by sum(r) / batch_rows.
+    return objective(log_p, targets, relative_weights) * relative_weights.mean()
 
 
 def make_optimizer(

@@ -315,8 +315,12 @@ so that, with $c_k=\sum_{j<k}\beta_j$,
 \begin{equation}
  \log p_{ik}=c_k+(k-1)f_\theta(x_i)-\log\sum_{m=1}^{K}\exp\{c_m+(m-1)f_\theta(x_i)\}.
 \end{equation}
-Each category's log probability is linear in the score with slope equal to its
-rank, so the conditional distribution is an exponential tilt of the fixed base
+The log odds against the lowest category,
+$\log(p_{ik}/p_{i1})=c_k+(k-1)f_\theta(x_i)$, are affine in the score with slope
+$k-1$. The log probabilities themselves are not, because the normalizer also
+depends on the score:
+$\partial\log p_{ik}/\partial f_\theta(x_i)=k-\E[Y_i\mid x_i]$. The
+conditional distribution is an exponential tilt of the fixed base
 distribution $\exp(c_k)$ over ranks. For $f_\theta(x)>f_\theta(x')$ the ratio
 $p_k(x)/p_k(x')$ increases in $k$: the outcome is larger in the likelihood-ratio
 order and therefore stochastically larger, as under PO, although the shared
@@ -502,17 +506,25 @@ $\log\{(K-k+1)k/((k-1)(K-k))\}$ for $k=2,\ldots,K-1$. These vary with $k$ but
 not with $x_i$ or $\pi_i$, so the binomial head is a restriction of this one;
 so are the Poisson head and the tempered versions of both. Decrements equal for
 every $k$ give a discrete normal shape instead. Second, the family is closed under
-reversing the category order, so a reversed-order control changes the
-parameterization but not the set of representable distributions. Third, it does not
+reversing the category order: a reversed log-concave vector is log-concave. A
+given network need not be closed, because reversal maps the first slope to
+$-s_{i,K-1}$, which involves $\spplus$ of the outputs. With $K=3$, first slope
+zero and raw decrement $r$, the reversed first slope is $\spplus(r)$, which an
+output layer affine in the features cannot produce, so a reversed-order control
+can change the representable conditional distributions as well as the
+parameterization. Third, it does not
 nest PO: in the $K=3$ example above, $p_2<p_1=p_3$ for small $\delta$, which
 violates \eqref{eq:logconcave}. Neither head contains the other, so a comparison
-between them is informative in both directions, and a comparison against
-softmax tests unimodality directly. The head cannot represent conditionally
-bimodal outcomes, such as polarized ratings; that is the assumption under test.
+between them is informative in both directions. Log-concavity is also stronger
+than unimodality: $(0.60,0.25,0.15)$ is unimodal, but $0.25^2<0.60\times0.15$.
+A comparison against softmax is therefore a predictive comparison under a
+stronger shape restriction, not a direct test of unimodality, and it also
+reflects differences in parameterization and optimization. The head cannot
+represent conditionally bimodal outcomes, such as polarized ratings.
 It uses the same number of outputs per row as the continuation and flexible
 cumulative heads.
 
-\subsection{S-concave outputs: a learned tail index}
+\subsection{S-concave outputs: a learned shape deformation}
 \label{sec:sconcave}
 Log-concavity forces at least geometric decay away from the mode. The
 implemented \texttt{s\_concave} head relaxes this by one global parameter
@@ -533,8 +545,18 @@ head reaches exactly the strictly $\gamma$-concave distributions, and these
 classes grow as $\gamma$ decreases. Their union contains every strictly
 unimodal distribution, but shapes far from log-concave require very negative
 $\gamma$ and very large outputs, so in practice the head adds polynomial tails
-rather than arbitrary unimodal shapes. $\gamma$ is shared by all rows, is not
-weight-decayed, and is weakly identified when the data are nearly log-concave.
+rather than arbitrary unimodal shapes. $\gamma$ is shared by all rows and is not
+weight-decayed. It is a learned deformation, not an identified population tail
+index. For a positive vector $p_i$, let $q_{ik}=p_{ik}/\max_jp_{ij}$. Whenever
+$q_i^{\gamma}$ is strictly convex in $k$ for some $\gamma<0$,
+$w_{ik}=(q_{ik}^{\gamma}-1)/\gamma$ is concave, satisfies $\max_kw_{ik}=0$, and
+reproduces $p_i$ through \eqref{eq:sconcave}; since
+$q^{\gamma'}=(q^{\gamma})^{\gamma'/\gamma}$ is then convex for every
+$\gamma'<\gamma$, all more negative values reproduce it too, with larger
+$|w_{ik}|$. A shared finite network, its initialization and weight decay on the
+layers that produce $w$ constrain this trade-off, so the fitted $\gamma$ need
+not be stable across runs. The head can predict well even when several values
+of $\gamma$ reproduce the same distributions.
 The map $(1+\gamma w)^{1/\gamma}$ is the Tsallis $q$-exponential, which also
 underlies heavy-tailed nominal losses \cite{ding2010,amid2019}. Continuous
 $s$-concave estimation \cite{seregin2010,koenker2010,hanwellner2016} has no
@@ -671,7 +693,7 @@ CORN-style head & Conditional continuation factorization & Categorical NLL \\
 Flexible cumulative head & Input-dependent ordered transformation & Categorical NLL \\
 Adjacent-category head & Scalar score on adjacent log odds; free intercepts & Categorical NLL \\
 Log-concave head (ORD-ACL) & Unimodal, input-dependent log-concave shape & Categorical NLL \\
-S-concave head & Log-concave head with one global tail index & Categorical NLL \\
+S-concave head & Log-concave head with one global shape parameter & Categorical NLL \\
 Location-scale (proposed) & Two shared functions; global cutpoints & Categorical NLL \\
 Binomial (special case) & Unimodal parametric shape; restriction of log-concave & Categorical NLL \\
 Softmax head & Unrestricted category logits & NLL, cumulative BCE, or RPS \\
