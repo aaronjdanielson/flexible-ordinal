@@ -21,6 +21,8 @@ class SplitGate(nn.Module):
         return self.norm(a * b.sigmoid())
 
 
+# Older PyTorch releases warn that lazy modules are experimental.
+@pytest.mark.filterwarnings("ignore:Lazy modules are a new feature")
 @pytest.mark.parametrize("head", list(HEADS))
 def test_custom_encoder_with_lazy_width_and_each_head(head):
     template = nn.Sequential(nn.LazyLinear(8), nn.GLU())
