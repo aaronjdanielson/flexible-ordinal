@@ -11,6 +11,7 @@ probability models themselves, see [Models and training objectives](models.md).
 - [The estimator](#the-estimator)
 - [scikit-learn pipelines and model selection](#scikit-learn-pipelines-and-model-selection)
 - [Input requirements and preprocessing](#input-requirements-and-preprocessing)
+- [Configuring the feature network](#configuring-the-feature-network)
 - [Fitting with explicit validation rows](#fitting-with-explicit-validation-rows)
 - [Choosing a head](#choosing-a-head)
 - [Sample weights](#sample-weights)
@@ -88,7 +89,7 @@ the estimator takes:
 | `head` | `"proportional_odds"` | A head name, a list of names to choose among, or `"auto"` for every head; see [Choosing a head](#choosing-a-head) |
 | `classes` | `None` | Labels from lowest to highest. Optional for integer labels and ordered pandas Categoricals; see [below](#input-requirements-and-preprocessing) |
 | `validation_fraction` | `0.2` | Share of the rows held out, stratified by category, to choose the epoch and head |
-| `random_state` | `0` | Seeds the held-out split, initialization, and minibatch order; `None` draws a new seed for each fit |
+| `random_state` | `0` | Seeds the held-out split, initialization, dropout and minibatch order; `None` draws a new seed for each fit |
 
 `fit(X, y, sample_weight=None, *, X_val=None, y_val=None, sample_weight_val=None)`
 accepts explicit validation rows instead of the held-out share; every row of `X`
@@ -182,9 +183,11 @@ transformed validation rows to the estimator as `X_val` and `y_val`.
 
 ## Input requirements and preprocessing
 
-- `X` must be a nonempty, finite numeric matrix: a NumPy array, a pandas
-  DataFrame, or a nested list. Every split must use the same features in the
-  same column order. Sparse matrices are not accepted.
+- Supply a nonempty, dense matrix as a NumPy array, a pandas DataFrame, or a
+  nested list. Keep the same columns in the same order across all splits.
+  By default every predictor must be finite and numeric. Declare string or
+  integer predictors in `categorical_features` to learn embeddings. For a NumPy
+  array mixing numbers and strings, use `dtype=object` to preserve both types.
 - Category order. `fit()` requires `classes`, listing labels from lowest to
   highest. Labels may be strings or integers; their numerical spacing is not
   used. `OrdinalClassifier` infers the order only where it is unambiguous:
@@ -193,15 +196,18 @@ transformed validation rows to the estimator as `X_val` and `y_val`.
   `["good", "fair", "poor"]` alphabetically would not give their order.
 - Every declared category must appear in the training data. Validation and test
   data may contain a subset of the declared categories.
-- Missing values and categorical predictors need preprocessing. Fit imputation
-  and encoding on training rows, then apply them to validation, test, and future
-  rows. A scikit-learn `Pipeline`, as above, does this within each
-  cross-validation fold.
-- Features are standardized with means and population standard deviations
+- Impute missing predictors before fitting. Fit imputation and any external
+  encoding on the training rows, then apply them to validation, test, and
+  future rows; a scikit-learn `Pipeline`, as above, does this within each
+  cross-validation fold. String or integer predictors can instead be declared
+  in `categorical_features`, whose embeddings learn their vocabularies from the
+  training rows only, after any held-out split; see
+  [below](#configuring-the-feature-network).
+- Numeric features are standardized with means and population standard deviations
   learned from the training rows only. Constant columns receive scale one. Set
   `standardize=False` if an external pipeline already scales the inputs; do not
   add an intercept column.
-- Features are converted to float64 before centering and scaling, so
+- Numeric features are converted to float64 before centering and scaling, so
   large-offset predictors such as Unix timestamps keep their distinctions. Only
   the standardized values are cast to the parameter dtype.
 
@@ -210,6 +216,74 @@ fitting, and pass them to `fit()` or as `X_val` and `y_val`. The estimator's
 held-out share and the provided [`stratified_split`](datasets.md#splitting) are
 intended for ungrouped observations. `stratified_split` returns every row in
 exactly one split, and rejects class lists that would drop or repeat rows.
+
+## Configuring the feature network
+
+`OrdinalClassifier`, `fit()` and `select_head()` accept the same network settings.
+The default is a multilayer perceptron (MLP) with two 32-unit SiLU layers.
+Use `hidden_dims=(128, 64, 32)` for a tapering network or
+`hidden_dims=64, n_layers=3` for three equal layers. Each hidden layer applies
+a linear transformation, optional normalization, the activation and then
+optional dropout. With `hidden_dims=()` or `n_layers=0` the head receives the
+encoded inputs directly, so leave normalization, dropout and residual connections off.
+
+This example predicts a rating from a numeric measurement and a store ID.
+The embedding gives each known store four learned coordinates. The network
+therefore receives five inputs. A single gate scales the entire store vector.
+
+```python
+import numpy as np
+from flexible_ordinal import OrdinalClassifier
+
+rng = np.random.default_rng(7)
+value = rng.normal(size=240)
+store = rng.choice(["north", "south", "west"], size=240)
+X_mixed = np.column_stack((value.astype(object), store))
+y_mixed = np.digitize(value + (store == "west") + rng.logistic(size=240), [-1, 1])
+
+mixed = OrdinalClassifier(
+    hidden_dims=64,
+    n_layers=3,
+    normalization="layernorm",
+    activation="gelu",
+    dropout=0.15,
+    residual=True,
+    categorical_features={1: 4},
+    feature_gates=[1],
+).fit(X_mixed, y_mixed)
+
+rows = np.array([[0.5, "west"], [0.5, "new_store"]], dtype=object)
+print(mixed.predict_proba(rows))
+```
+
+- **Embeddings.** Map each categorical column to its embedding width. For a
+  DataFrame with a column named `store`, use `categorical_features={"store": 4}`
+  and `feature_gates=["store"]`. Integer selectors are zero-based column
+  positions. Each column has its own vocabulary fitted only on training rows.
+  Inspect the store lookup with `mixed.predictor_.encoder.codes[1]`. An unseen
+  value such as `"new_store"` receives a zero vector. Categorical inputs bypass
+  numeric standardization.
+- **Gates.** Use `True` for all input columns or a sequence for selected columns.
+  Each selected column learns one multiplier shared across rows. The multiplier
+  starts at 0.5 and scales the numeric input after any standardization or
+  the full embedding.
+  Inspect `net = mixed.predictor_.model` and pair `net.feature_gates` with
+  `net.gate_logits.detach().sigmoid()` when gates are enabled. Downstream
+  weights can compensate for these scales, so gate values alone cannot
+  establish feature importance.
+- **Normalization and dropout.** Layer normalization works within each row.
+  Batch normalization uses training minibatch statistics and requires
+  `batch_size >= 2`. A final batch of one joins the preceding batch.
+  Validation and prediction use running batch statistics and disable dropout.
+  Input standardization is independent of hidden-layer normalization.
+- **Residual connections.** With `residual=True`, each hidden layer adds a
+  shortcut from its input to the output of the transformed branch, after
+  dropout. In this example, the first shortcut learns a bias-free linear
+  projection from five encoded inputs to 64 units. The next two shortcuts
+  pass their inputs through unchanged. The same rule applies to tapering
+  networks such as `hidden_dims=(128, 64, 32)`.
+
+See [the mixed-feature example](../examples/train_mixed.py) for a full script.
 
 ## Fitting with explicit validation rows
 
@@ -240,7 +314,15 @@ print(result.best_epoch, result.epochs_run, result.stop_reason)
 | `head` | `"proportional_odds"` | Probability head; see [models](models.md#probability-heads) |
 | `loss` | `"nll"` | Training objective; see [models](models.md#training-objectives) |
 | `head_options` | `None` | Reserved for head-specific options. No current head accepts any, so a non-empty dict raises `ValueError` |
-| `hidden_dims` | `(32, 32)` | Widths of the shared MLP (SiLU activations). `()` gives a linear model |
+| `frequency_init` | `True` | Start the `proportional_odds` head at the training category frequencies; see [models](models.md#proportional-odds). Other heads ignore it |
+| `hidden_dims` | `(32, 32)` | One width per hidden layer, a single width to repeat, or `()` to skip hidden layers |
+| `n_layers` | `None` | Number of hidden layers for a repeated width. With `n_layers` alone the width is 32. An integer `hidden_dims` alone gives one layer |
+| `normalization` | `None` | `"layernorm"`, `"batchnorm"` or `None` |
+| `activation` | `"silu"` | `"silu"`, `"relu"`, `"gelu"`, `"tanh"`, `"elu"`, `"leaky_relu"` or `"identity"` |
+| `dropout` | `0.0` | Probability in `[0, 1)` of dropping a hidden activation during training |
+| `residual` | `False` | Add an identity or projected shortcut around each hidden layer |
+| `feature_gates` | `False` | `True` for all inputs or a sequence of input column positions or names to gate |
+| `categorical_features` | `None` | Map input column positions or names to positive embedding widths. See [feature network](#configuring-the-feature-network) |
 | `epochs` | `200` | Maximum number of epochs |
 | `batch_size` | `128` | Minibatch size |
 | `learning_rate` | `1e-3` | Optimizer step size |
@@ -249,8 +331,8 @@ print(result.best_epoch, result.epochs_run, result.stop_reason)
 | `optimizer_options` | `None` | Further optimizer arguments, such as `{"momentum": 0.9}` |
 | `patience` | `20` | Epochs without an improvement greater than `min_delta` before stopping |
 | `min_delta` | `1e-4` | Validation-NLL improvement required to reset the patience counter |
-| `seed` | `0` | Seeds initialization and minibatch order |
-| `standardize` | `True` | Learn feature means and scales from the training rows |
+| `seed` | `0` | Seeds initialization, dropout and minibatch order |
+| `standardize` | `True` | Learn numeric feature means and scales from the training rows |
 | `sample_weight`, `sample_weight_valid` | `None` | Row weights; see [Sample weights](#sample-weights) |
 | `verbose` | `0` | Print progress every `verbose` epochs; see [below](#training-history-checkpoint-selection-and-progress-output) |
 
@@ -346,7 +428,9 @@ Some details:
 - Every category needs a positive total weight in the training rows.
 - A minibatch whose rows all have zero weight is skipped: no optimizer step is
   taken, so weight decay and optimizer momentum do not advance for it.
-- Feature standardization stays unweighted.
+- Numeric standardization and batch normalization statistics are unweighted.
+  Zero-weight rows in a batch with positive total weight can still affect
+  batch normalization.
 - Integer weights act like repeated rows in the loss, but a weighted fit is not
   bit-identical to a fit on repeated rows, because the minibatches and the
   held-out split differ.
@@ -462,8 +546,8 @@ inference are outside the current implementation.
 
 ## Linear models and statistical inference
 
-With `hidden_dims=()` and the default `proportional_odds` head, the model is the
-classical proportional-odds (ordered logit) model,
+With numeric predictors, no gates, `hidden_dims=()` and the default
+`proportional_odds` head, the model is the classical ordered logit model,
 $P(Y \le k \mid x) = \sigma(t_k - x^\top\beta)$. The network stores its weights
 on the standardized features, so convert them to the scale of the raw inputs:
 
@@ -504,18 +588,23 @@ restored = load("artifacts/ordinal.pt")
 probabilities = restored.predict_proba(X_test)
 ```
 
-Save/load preserves the network architecture, head, weights, parameter dtype,
-feature scaling, and class order. Checkpoints support prediction; they do not
-store optimizer state for resuming training. Feature names and external
-preprocessing objects remain the caller's responsibility.
+Format 3 checkpoints preserve the network configuration, head, weights,
+parameter dtype, numeric scaling and class order, including learned gates,
+shortcut projections, batch normalization statistics, categorical vocabularies
+and embedding tables.
+Supply the original feature columns in the same order when predicting. Save
+any external preprocessing separately. Checkpoints omit optimizer state.
 
-A checkpoint stores the architecture as settings (`hidden_dims` and the head),
-and `load()` rebuilds the network from them. `save()` therefore refuses a model
-whose modules differ from what those settings build, such as one whose
-`feature_net` was replaced, because it would reload as a different network.
+A checkpoint stores the architecture as settings (the network configuration
+and the head), and `load()` rebuilds the network from them. `save()` therefore
+refuses a model whose modules differ from what those settings build, such as
+one whose `feature_net` was replaced, because it would reload as a different
+network. Save such a model's PyTorch state dictionary and rebuild its
+architecture in code.
 
 `load()` reads checkpoints with PyTorch's weights-only loader and restores them on
-CPU. Checkpoints written by v0.1.0 (format 1) are migrated explicitly on load.
+CPU. It also reads formats 1 (v0.1.0, migrated explicitly) and 2, which always
+use the original SiLU network.
 
 A fitted `OrdinalClassifier`, or a whole scikit-learn pipeline containing one,
 can also be stored with `pickle` or `joblib`. Unlike `load()`, unpickling runs
@@ -524,8 +613,8 @@ same package versions that wrote them.
 
 ## Reproducibility
 
-`seed` (`random_state` in the estimator) controls parameter initialization and
-minibatch order, and the estimator's held-out split. Training uses a local
+`seed` (`random_state` in the estimator) controls parameter initialization,
+minibatch order, dropout and the estimator's held-out split. Training uses a local
 random-number context, so it neither depends on nor changes the caller's global
 PyTorch random state. Bitwise reproducibility is not guaranteed across PyTorch
 versions or platforms; the example and benchmark scripts additionally fix
@@ -537,8 +626,9 @@ preprocessing, history, budget status, predictions, and software versions
 
 ## Custom training loops and encoders
 
-`fit()` and `OrdinalClassifier` train the built-in network: standardization, a
-SiLU MLP of widths `hidden_dims`, and a head. For any other encoder, such as a
+`fit()` and `OrdinalClassifier` train the built-in network: standardization,
+optional embeddings and gates, the MLP [configured above](#configuring-the-feature-network),
+and a head. For any other encoder, such as a
 CNN for images, a recurrent network for sequences, or a pretrained model, use a
 head directly in your own PyTorch model and training loop. `HEADS[name]` is the
 head's class. It takes features of shape `(batch, in_features)` and returns
@@ -592,7 +682,16 @@ predictor = Predictor(model, classes)
 print(predictor.predict_proba(X_test[:3]))
 ```
 
-A freshly constructed `OrdinalModel` applies identity scaling; `fit()` is what
-sets its `feature_mean` and `feature_scale` buffers from the training rows.
+A freshly constructed `OrdinalModel` applies identity scaling and starts from
+a random score. `fit()` sets its `feature_mean` and `feature_scale` buffers from
+the numeric training columns, and starts a proportional-odds head at the
+training category frequencies.
+In a custom loop, `OrdinalModel(..., embeddings={1: (3, 4)}, feature_gates=[1])`
+expects column 1 to contain integer codes 0, 1 or 2 for three known levels and
+reserves code 3 for unknowns. The embedding width is four. Manage this coding
+yourself when calling the PyTorch module directly. Call `model.train()` before
+optimization and `model.eval()` before validation to switch dropout and batch
+normalization to the correct modes.
+
 The `proportional_odds` and `softmax` heads return log probabilities in the
 parameter dtype (float32 by default), while the other heads return float64.

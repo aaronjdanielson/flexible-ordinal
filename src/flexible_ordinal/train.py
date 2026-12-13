@@ -6,7 +6,7 @@ NLL so that heads and losses remain comparable on the same probability score.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -18,7 +18,9 @@ from numpy.typing import ArrayLike
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
-from .data import Label, class_order, features, labels, weights
+from .categorical import prepare_inputs
+from .data import Label, class_order, labels, weights
+from .heads import ProportionalOddsHead
 from .losses import Loss, make_loss
 from .losses import nll as nll_loss
 from .losses import rps as rps_loss
@@ -71,6 +73,23 @@ class FitResult:
         return len(self.history)
 
 
+def _training_batches(
+    loader: DataLoader, merge_singleton: bool
+) -> Iterator[Sequence[torch.Tensor]]:
+    """Keep every shuffled row when BatchNorm would see a final batch of one."""
+    if not merge_singleton:
+        yield from loader
+        return
+
+    batches = iter(loader)
+    for _ in range(len(loader) - 2):
+        yield next(batches)
+    previous, last = next(batches), next(batches)
+    yield tuple(torch.cat(pair) for pair in zip(previous, last, strict=True))
+
+
+# Dropout consumes the CPU generator throughout training, including on failed fits.
+@torch.random.fork_rng(devices=[])
 def fit(
     X_train: ArrayLike,
     y_train: ArrayLike,
@@ -81,7 +100,15 @@ def fit(
     head: str = "proportional_odds",
     loss: str = "nll",
     head_options: Mapping[str, Any] | None = None,
-    hidden_dims: Sequence[int] = (32, 32),
+    frequency_init: bool = True,
+    hidden_dims: Sequence[int] | int = (32, 32),
+    n_layers: int | None = None,
+    normalization: str | None = None,
+    activation: str = "silu",
+    dropout: float = 0.0,
+    residual: bool = False,
+    feature_gates: bool | Sequence[int | str] = False,
+    categorical_features: Mapping[int | str, int] | None = None,
     epochs: int = 200,
     batch_size: int = 128,
     learning_rate: float = 1e-3,
@@ -109,8 +136,8 @@ def fit(
     Parameters
     ----------
     X_train, X_valid : array-like of shape (n_rows, n_features)
-        Finite numeric features with the same columns in the same order.
-        Impute and encode beforehand, fitting any such transform on training rows.
+        Features in the same column order. Declare categorical columns with
+        ``categorical_features``. Other columns must contain finite numbers.
     y_train, y_valid : array-like of shape (n_rows,)
         Category labels drawn from `classes`. Every category must occur in
         ``y_train``; ``y_valid`` may cover a subset.
@@ -124,12 +151,38 @@ def fit(
         Training objective; see `LOSSES`.
     head_options : mapping, optional
         Keyword arguments for the head's constructor. No current head takes any.
-    hidden_dims : sequence of int, default (32, 32)
-        Widths of the shared SiLU feature network; ``()`` gives a linear model.
+    frequency_init : bool, default True
+        Start the proportional-odds head at the training category frequencies:
+        zero score weights and cutpoints at the empirical cumulative logits
+        (weighted when `sample_weight` is given), so the initial model predicts
+        the marginal distribution for every row. False keeps PyTorch's random
+        score layer and evenly spaced cutpoints. Other heads ignore it.
+    hidden_dims : sequence of int or int, default (32, 32)
+        Widths of the hidden layers. An integer specifies a common width.
+        Use ``()`` to apply the head directly to the encoded features.
+    n_layers : int, optional
+        Number of layers when repeating a single width (default width 32).
+    normalization : {"layernorm", "batchnorm", None}, default None
+        Optional normalization after each hidden linear layer, before activation.
+    activation : str, default "silu"
+        Hidden activation, for example "relu", "gelu" or "tanh".
+    dropout : float, default 0
+        Fraction of activated hidden units dropped during training.
+    residual : bool, default False
+        Add each hidden layer's input after dropout. A learned bias-free
+        projection matches widths when they differ.
+    feature_gates : bool or sequence of column indices or names, default False
+        Learn a sigmoid gate per selected input column, including all embedding
+        coordinates together for a categorical feature. True selects all columns.
+    categorical_features : mapping, optional
+        Map column indices or DataFrame names to embedding widths. Only training
+        rows define the vocabulary. Unseen values receive a zero vector.
     epochs : int, default 200
         Maximum number of passes over the training rows.
     batch_size : int, default 128
-        Minibatch size for optimization and for scoring whole splits.
+        Minibatch size for optimization and for scoring whole splits. BatchNorm
+        needs at least two rows per training batch. A final singleton joins the
+        preceding batch.
     learning_rate : float, default 1e-3
         Optimizer step size.
     weight_decay : float, default 1e-4
@@ -156,10 +209,10 @@ def fit(
         Improvement, in nats, needed to reset the patience counter. Smaller
         improvements still update the returned checkpoint.
     seed : int, default 0
-        Seeds initialization and minibatch order without touching the caller's
-        global torch RNG.
+        Seeds initialization, dropout and minibatch order. The caller's CPU RNG
+        state is restored on return.
     standardize : bool, default True
-        Center and scale features with training-row means and population
+        Center and scale numeric features with training-row means and population
         standard deviations (constant columns get scale one). Set False when an
         external pipeline already scales the inputs.
     sample_weight : array-like of shape (n_train_rows,), optional
@@ -199,10 +252,11 @@ def fit(
         raise ValueError("Use a positive learning rate and nonnegative decay/min_delta.")
     if not isinstance(verbose, int) or verbose < 0:
         raise ValueError("verbose must be a nonnegative integer.")
+    if not isinstance(frequency_init, bool):
+        raise ValueError("frequency_init must be True or False.")
     objective = make_loss(loss)
     classes = class_order(classes)
-    X = features(X_train, name="X_train")
-    V = features(X_valid, X.shape[1], name="X_valid")
+    X, V, encoder, gates = prepare_inputs(X_train, X_valid, categorical_features, feature_gates)
     y = labels(y_train, classes, len(X), name="y_train")
     v = labels(y_valid, classes, len(V), name="y_valid")
     w = None if sample_weight is None else weights(sample_weight, len(X))
@@ -220,23 +274,42 @@ def fit(
             f"missing from y_train: {missing!r}."
         )
 
-    # Localize initialization/shuffle randomness rather than resetting the caller's RNG.
-    with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(seed)
-        model = OrdinalModel(
-            X.shape[1],
-            len(classes),
-            hidden_dims,
-            head=head,
-            head_options=head_options,
+    torch.default_generator.manual_seed(seed)
+    model = OrdinalModel(
+        X.shape[1],
+        len(classes),
+        hidden_dims,
+        head=head,
+        head_options=head_options,
+        n_layers=n_layers,
+        normalization=normalization,
+        activation=activation,
+        dropout=dropout,
+        residual=residual,
+        feature_gates=gates,
+        embeddings=encoder.embeddings if encoder is not None else None,
+    )
+    batch_norm = model.normalization == "batchnorm"
+    if batch_norm and batch_size == 1:
+        raise ValueError("batchnorm requires batch_size >= 2 during training.")
+    merge_singleton = batch_norm and len(X) % batch_size == 1
+
+    # Embedding indices always retain their original integer codes.
+    if standardize and len(model.embeddings) < X.shape[1]:
+        numeric = (
+            [i for i in range(X.shape[1]) if i not in model.embeddings]
+            if model.embeddings
+            else slice(None)
         )
-    # standardize=False leaves identity buffers, for callers whose own pipeline
-    # already scaled the inputs; scaling twice would otherwise shrink the features.
-    if standardize:
+        values = X[:, numeric]
         with torch.no_grad():
-            model.feature_mean.copy_(X.mean(0))
-            scale = X.std(0, unbiased=False)
-            model.feature_scale.copy_(torch.where(scale > 0, scale, torch.ones_like(scale)))
+            model.feature_mean[numeric] = values.mean(0)
+            scale = values.std(0, unbiased=False)
+            model.feature_scale[numeric] = torch.where(scale > 0, scale, torch.ones_like(scale))
+    # After the model is built, so the rest of the network's random initialization
+    # is the same with or without it.
+    if frequency_init and isinstance(model.head, ProportionalOddsHead):
+        _start_at_frequencies(model.head, y, w, len(classes))
 
     # The shuffle order depends only on the seed and the row count, so weighted and
     # unweighted fits see the same minibatches.
@@ -288,7 +361,7 @@ def fit(
 
     for epoch in range(1, epochs + 1):
         model.train()
-        for batch in loader:
+        for batch in _training_batches(loader, merge_singleton):
             xb, yb = batch[0], batch[1]
             if w is not None and not batch[2].sum() > 0:
                 continue  # every row in this minibatch has zero weight
@@ -344,13 +417,38 @@ def fit(
         )
     model.load_state_dict(best_state)
     return FitResult(
-        Predictor(model, classes),
+        Predictor(model, classes, encoder),
         history,
         best_epoch,
         head,
         loss,
         stop_reason,
     )
+
+
+def _start_at_frequencies(
+    head: ProportionalOddsHead,
+    ranks: torch.Tensor,
+    row_weights: torch.Tensor | None,
+    n_classes: int,
+) -> None:
+    """Make a proportional-odds head predict the training category frequencies.
+
+    With zero score weights every row has the score ``-b_1``, where ``b_k`` is
+    the empirical logit of P(Y <= k). Cutpoints ``alpha_k = b_k - b_1`` (the
+    first is anchored at zero) then give P(Y <= k | x) = sigmoid(b_k) for every
+    x. Every category has positive training weight, so each ``b_k`` is finite
+    and each gap positive.
+    """
+    counts = torch.bincount(ranks, weights=row_weights, minlength=n_classes).double()
+    below = counts.cumsum(0)[:-1]  # mass at or below each boundary
+    above = counts.flip(0).cumsum(0).flip(0)[1:]  # mass above it
+    # b_{k+1} - b_k, written so it stays positive however small a category's share.
+    gaps = torch.log1p(counts[1:-1] / below[:-1]) + torch.log1p(counts[1:-1] / above[1:])
+    with torch.no_grad():
+        head.score.weight.zero_()
+        head.score.bias.fill_(-(below[0].log() - above[0].log()).item())
+        head.raw_gaps.copy_(gaps + torch.log(-torch.expm1(-gaps)))  # softplus inverse
 
 
 def _minibatch_objective(

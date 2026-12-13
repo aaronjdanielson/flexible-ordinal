@@ -169,6 +169,20 @@ Its algebra is exact; floating-point representations of thresholds and gaps
 can still become inconsistent at extreme scales. Normalization checks detect
 this case rather than silently changing the resulting distribution.
 
+\subsection{Starting values}
+Let $\hat F_k$ be the share of training rows, weighted when sample weights are
+given, in categories $1,\ldots,k$, and $b_k=\logit\hat F_k$. By default, the
+package starts the final linear layer of $f_\theta$ with zero weights and bias
+$-b_1$, and sets $\rho_k=\spplus^{-1}(b_k-b_{k-1})$, so that $\alpha_k=b_k-b_1$
+and $C_{ik}=\hat F_k$ for every input. Training thus begins at the
+maximum-likelihood fit of the model without predictors, rather than at a random
+score. The gaps are computed as
+$b_k-b_{k-1}=\log(1+n_k/N_{\le k-1})+\log(1+n_k/N_{>k})$, from the category
+mass $n_k$ and the masses below and above, so that they stay positive however
+small a category's share. The other network parameters keep their random
+initialization. This choice affects only the starting point of the optimization,
+not the model.
+
 \section{Training losses as a separate choice}
 
 Define $z_{ik}=\ind\{Y_i>k\}$. Besides the NLL in \eqref{eq:nll}, consider
@@ -805,9 +819,19 @@ log probabilities, with one training loop.
 
 \begin{enumerate}
  \item \textbf{Implemented baseline.} PO and softmax heads support the three
- losses. The default remains PO with categorical NLL. Checkpoint format 2
- stores the head name, options, parameters, scaling, and ordered labels;
- version-1 migration is explicit.
+ losses. The default remains PO with categorical NLL. Checkpoint format 3
+ stores the head, network configuration, parameters, scaling, categorical
+ vocabularies and ordered labels. Formats 1 and 2 remain readable.
+ \item \textbf{Shared feature network.} Each input $j$ contributes a
+ numeric value or a learned embedding vector $z_j$. An optional gate scales
+ $z_j$ by $\sigma(a_j)$, with one trainable scalar $a_j$ shared across rows.
+ Training rows determine the scaling and vocabularies. Unseen levels map to
+ zero vectors. The concatenated inputs pass through configurable hidden
+ layers with optional layer or batch normalization and dropout. When residual
+ connections are enabled, layer $\ell$ returns
+ $S_\ell h_\ell + F_\ell(h_\ell)$, where $F_\ell$ includes any dropout.
+ The shortcut $S_\ell$ is the identity for equal widths and a learned
+ bias-free linear projection otherwise.
  \item \textbf{Implemented flexible heads.} The names \texttt{continuation}
  and \texttt{cumulative} select the two reviewed heads. Focused checks verify
  the conditional-subset loss and gradients, arbitrary positive probability

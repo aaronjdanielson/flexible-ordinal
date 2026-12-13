@@ -104,6 +104,17 @@ First release on PyPI.
   linear proportional-odds model, and attaching a head to a custom PyTorch
   encoder. The guide's and README's examples run in CI.
 - `GBMPredictor.stages_run`, `stop_reason`, and, for Frank–Hall, `thresholds`.
+- A configurable feature network in `fit`, `select_head`, and
+  `OrdinalClassifier`: per-layer widths or a repeated width and depth
+  (`n_layers`), layer or batch normalization, the activation, dropout, and
+  residual connections (`residual=True`, with a learned projection where the
+  width changes). The defaults keep the two 32-unit SiLU layers.
+- `categorical_features`: learned embeddings for string or integer predictors.
+  Each vocabulary comes from the training rows only, and unseen values receive
+  a zero vector. `feature_gates`: one learned sigmoid multiplier per selected
+  input column. `examples/train_mixed.py` shows both.
+- Checkpoint format 3 records the feature-network settings and the categorical
+  vocabularies. `load` still reads formats 1 and 2.
 - `adjacent` head: adjacent-category logits with one shared score (proportional
   adjacent odds), the third classical ordinal family beside the cumulative and
   continuation-ratio models.
@@ -135,6 +146,12 @@ First release on PyPI.
 
 ### Changed
 
+- `proportional_odds` fits start at the training category frequencies: the
+  score layer's weights start at zero and the cutpoints at the empirical
+  cumulative logits (weighted when `sample_weight` is given), so training
+  begins from the marginal distribution rather than a random score. Fitted
+  models therefore differ from those of v0.2.0 with the same seed.
+  `frequency_init=False` restores the previous start.
 - Invalid `head_options` raise `ValueError` naming the head, rather than a
   `TypeError` from its constructor.
 - Input-validation errors name the offending argument (`X_valid`, `y_train`, ...)

@@ -9,6 +9,7 @@ import numpy as np
 import torch
 from numpy.typing import ArrayLike
 
+from .categorical import CategoryEncoder
 from .data import Label, class_order, features
 from .heads import assert_normalized
 from .model import OrdinalModel
@@ -27,8 +28,8 @@ def median_ranks(p: np.ndarray) -> np.ndarray:
 class Predictor:
     """A fitted model paired with its category order; the object `fit` returns.
 
-    Every prediction method accepts a finite numeric matrix with the training
-    feature columns, in the same order, and runs on CPU. Probability columns
+    Every prediction method accepts the original training feature columns in
+    the same order, including any raw categorical labels. Probability columns
     follow `classes`, lowest category first.
 
     Attributes
@@ -37,13 +38,21 @@ class Predictor:
         The fitted network, including its stored feature scaling.
     classes : tuple
         Category labels from lowest to highest.
+    encoder : CategoryEncoder or None
+        Input column order for named gates and training vocabularies for embeddings.
     """
 
     model: OrdinalModel
     classes: tuple[Label, ...]
+    encoder: CategoryEncoder | None = None
 
     def __post_init__(self) -> None:
         self.classes = class_order(self.classes)
+        if self.encoder is not None and (
+            self.encoder.n_features != self.model.n_features
+            or self.encoder.embeddings != self.model.embeddings
+        ):
+            raise ValueError("Categorical vocabularies must match the model's embedding tables.")
         if len(self.classes) != self.model.n_classes:
             raise ValueError("The class order must match the model's number of categories.")
 
@@ -52,7 +61,11 @@ class Predictor:
         """Category log probabilities, shape (rows, K); columns follow `classes`."""
         if batch_size < 1:
             raise ValueError("batch_size must be positive.")
-        X = features(X, self.model.n_features)
+        X = (
+            self.encoder.transform(X)
+            if self.encoder is not None
+            else features(X, self.model.n_features)
+        )
         device = next(self.model.parameters()).device
         self.model.eval()
         # Move device but keep float64: the model casts after standardizing.

@@ -1,5 +1,6 @@
 """Prediction checkpoints: network, head, scaling, and category order together.
 
+Format 3 adds the configurable MLP, gates, embedding tables and raw vocabularies.
 Format 2 records the head name and options alongside the feature architecture.
 Format 1 files are migrated explicitly: v0.1.0 stored one `score_net` Sequential
 whose final Linear is now the proportional-odds head's score layer, so the keys
@@ -9,15 +10,18 @@ are remapped rather than merely relabeled with a new version number.
 from __future__ import annotations
 
 import os
+from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 import torch
 
+from .categorical import CategoryEncoder
 from .data import class_order
 from .model import OrdinalModel
 from .predict import Predictor
 
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 
 
 def _dtype_from_name(name):
@@ -32,7 +36,7 @@ def save(predictor: Predictor, path: str | os.PathLike[str]) -> None:
     """Write a prediction checkpoint; optimizer state is intentionally not included.
 
     The file holds the architecture, head, weights, parameter dtype, feature
-    scaling and category order, so `load` can rebuild a working `Predictor`.
+    scaling, categorical vocabularies and outcome class order.
     Parent directories are created as needed.
 
     Raises
@@ -53,6 +57,8 @@ def save(predictor: Predictor, path: str | os.PathLike[str]) -> None:
             "n_features": model.n_features,
             "n_classes": model.n_classes,
             "hidden_dims": list(model.hidden_dims),
+            "mlp": _architecture(model),
+            "encoder": asdict(predictor.encoder) if predictor.encoder is not None else None,
             "head": model.head_name,
             "head_options": dict(model.head_options),
             "dtype": str(model.parameter_dtype),
@@ -72,22 +78,28 @@ def _check_rebuildable(model: OrdinalModel) -> None:
     built-in modules: matching weights could even load without error while the
     predictions changed (ReLU replaced by SiLU, say).
     """
-    with torch.random.fork_rng(devices=[]):  # leave the caller's RNG untouched
+    # On the meta device the reference allocates no memory and draws no random numbers.
+    with torch.device("meta"):
         reference = OrdinalModel(
             model.n_features,
             model.n_classes,
             model.hidden_dims,
             head=model.head_name,
             head_options=model.head_options,
+            **_architecture(model),
         )
 
-    def layout(module: torch.nn.Module) -> list[tuple[str, type, list[tuple[str, tuple]]]]:
-        """Each submodule's name and type, with the shapes of its own tensors."""
+    def layout(module: torch.nn.Module) -> list[tuple[str, type, str, list[tuple[str, tuple]]]]:
+        """Each submodule's name, type, and settings, with the shapes of its own tensors.
+
+        The settings (``extra_repr``) catch changes that leave every tensor shape
+        alone, such as a dropout rate or a LeakyReLU slope.
+        """
         rows = []
         for name, child in module.named_modules():
             own = [*child.named_parameters(recurse=False), *child.named_buffers(recurse=False)]
             shapes = sorted((key, tuple(value.shape)) for key, value in own)
-            rows.append((name, type(child), shapes))
+            rows.append((name, type(child), child.extra_repr(), shapes))
         return rows
 
     if type(model) is not OrdinalModel or layout(model) != layout(reference):
@@ -98,6 +110,18 @@ def _check_rebuildable(model: OrdinalModel) -> None:
             "custom model with torch.save(model.state_dict()) and rebuild it in code "
             "before loading the weights."
         )
+
+
+def _architecture(model: OrdinalModel) -> dict[str, Any]:
+    """The feature-network settings `save` records and `load` passes back to OrdinalModel."""
+    return {
+        "activation": model.activation,
+        "normalization": model.normalization,
+        "dropout": model.dropout,
+        "residual": model.residual,
+        "feature_gates": model.feature_gates,
+        "embeddings": model.embeddings,
+    }
 
 
 def _migrate_v1(checkpoint):
@@ -122,7 +146,7 @@ def _migrate_v1(checkpoint):
             state[key] = value  # feature_mean, feature_scale
     return {
         **checkpoint,
-        "format_version": FORMAT_VERSION,
+        "format_version": 2,
         "head": "proportional_odds",
         "head_options": {},
         "dtype": "torch.float32",  # v0.1.0 always built float32 parameters
@@ -133,15 +157,18 @@ def _migrate_v1(checkpoint):
 def load(path: str | os.PathLike[str]) -> Predictor:
     """Restore a `Predictor` on CPU from a checkpoint written by `save`.
 
-    Reads current (format 2) and v0.1.0 (format 1) checkpoints. Loading uses
-    ``torch.load(weights_only=True)``, so no arbitrary code is executed.
+    Reads formats 1, 2 and 3 with ``torch.load(weights_only=True)``. The two
+    earlier formats always use the original SiLU architecture.
     """
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     version = checkpoint["format_version"]
     if version == 1:
         checkpoint = _migrate_v1(checkpoint)
-    elif version != FORMAT_VERSION:
+    elif version not in (2, FORMAT_VERSION):
         raise ValueError(f"Unsupported checkpoint format {version!r}.")
+    mlp = checkpoint["mlp"] if version == FORMAT_VERSION else {}
+    raw_encoder = checkpoint["encoder"] if version == FORMAT_VERSION else None
+    encoder = CategoryEncoder(**raw_encoder) if raw_encoder is not None else None
     with torch.random.fork_rng(devices=[]):
         model = OrdinalModel(
             checkpoint["n_features"],
@@ -152,7 +179,8 @@ def load(path: str | os.PathLike[str]) -> Predictor:
             # A format-2 file written elsewhere may predate the dtype key;
             # v0.1.0 always built float32 parameters, so that is the fallback.
             dtype=_dtype_from_name(checkpoint.get("dtype", "torch.float32")),
+            **mlp,
         )
     model.load_state_dict(checkpoint["state_dict"])
     model.eval()
-    return Predictor(model, tuple(checkpoint["classes"]))
+    return Predictor(model, tuple(checkpoint["classes"]), encoder)

@@ -95,6 +95,12 @@ model.score(X_test, y_test)    # mean log-likelihood per row; higher is better
 print(model.best_epoch_, model.n_iter_, model.stop_reason_)
 ```
 
+For three residual layers of width 64, set `hidden_dims=64, n_layers=3, residual=True`.
+Shortcuts use the identity when widths match and a learned projection when they differ.
+The [feature network](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/user-guide.md#configuring-the-feature-network)
+also supports layer or batch normalization, activation choice, dropout,
+learned gates for individual features, and embeddings for categorical columns.
+
 The estimator also predicts cumulative probabilities (`predict_cdf`), expected
 scores (`predict_expected`), and conditional outcome draws (`sample`), and
 accepts row weights in `fit(X, y, sample_weight=w)`. It follows scikit-learn's
@@ -170,7 +176,9 @@ categories k = 1, …, K. The default model is
 <p align="center">C<sub>k</sub>(x) = σ(α<sub>k</sub> − f<sub>θ</sub>(x)),&emsp;k = 1, …, K − 1,</p>
 
 with a nonlinear score f<sub>θ</sub>, the first cutpoint anchored at
-α<sub>1</sub> = 0, and positive gaps between later cutpoints. The method names
+α<sub>1</sub> = 0, and positive gaps between later cutpoints. Training starts
+it at the training category frequencies, with zero score weights and the
+cutpoints at the empirical cumulative logits. The method names
 describe related implementations, not complete reproductions of the original
 papers; the differences, and a diagram of how the heads and losses fit together,
 are in
@@ -222,6 +230,11 @@ category-order controls, and the gradient-boosting baselines are covered in
 [Benchmarks and baselines](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/benchmarks.md).
 
 ## Examples
+
+Run these scripts from a source checkout after installing the package.
+
+- [`examples/train_mixed.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_mixed.py)
+  combines numeric predictors with learned categorical embeddings and feature gates.
 
 - [`examples/train_demo.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_demo.py)
   fits a model to simulated data, evaluates it, saves and reloads the

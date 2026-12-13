@@ -22,7 +22,7 @@ import numpy as np
 import torch
 from numpy.typing import ArrayLike
 
-from .data import Label, class_order, features, labels, weights
+from .data import Label, class_order, feature_matrix, feature_names, features, labels, weights
 from .datasets import stratified_split
 from .evaluate import score_predictions
 from .heads import HEADS
@@ -70,10 +70,30 @@ class OrdinalClassifier:
         All categories, from lowest to highest. Without it, integer labels are
         ordered numerically and an ordered pandas Categorical by its categories;
         any other labels need an explicit order.
-    hidden_dims : sequence of int, default (32, 32)
-        Widths of the shared SiLU feature network; ``()`` gives a linear model.
+    hidden_dims : int or sequence of int, default (32, 32)
+        Per-layer widths, or one width to repeat. An empty tuple skips hidden layers.
+    n_layers : int, optional
+        Repeat a single hidden width this many times. With no width specified, use 32.
+    normalization : {"layernorm", "batchnorm"} or None, default None
+        Normalization after each hidden linear layer, before activation.
+    activation : str, default "silu"
+        Hidden activation, e.g. "relu", "gelu", "tanh" or "silu".
+    dropout : float, default 0.0
+        Probability of dropout after each hidden activation during training.
+    residual : bool, default False
+        Add a shortcut around each hidden layer. A learned bias-free linear
+        projection matches widths when they differ.
+    feature_gates : bool or sequence of int or str, default False
+        Learn one sigmoid multiplier for each selected input column, or all if True.
+    categorical_features : mapping of int or str to int, optional
+        Map column positions or DataFrame names to embedding widths. Each vocabulary
+        is learned from the training rows. Unseen levels get zero vectors.
     head_options : mapping, optional
         Keyword arguments for the head's constructor.
+    frequency_init : bool, default True
+        Start the proportional-odds head at the training category frequencies,
+        so the initial model predicts the marginal distribution for every row.
+        False keeps PyTorch's random score layer. Other heads ignore it.
     epochs : int, default 200
         Maximum number of passes over the training rows.
     batch_size : int, default 128
@@ -93,12 +113,12 @@ class OrdinalClassifier:
     min_delta : float, default 1e-4
         Improvement, in nats, that resets the patience counter.
     standardize : bool, default True
-        Center and scale features with training-row statistics inside the model.
+        Center and scale numeric features with training-row statistics inside the model.
     validation_fraction : float, default 0.2
         Share of the rows held out, stratified by category, for epoch and head
         selection. Ignored when `fit` receives `X_val` and `y_val`.
     random_state : int or None, default 0
-        Seeds the validation split, initialization, and minibatch order. None
+        Seeds the validation split, initialization, dropout and minibatch order. None
         draws a new seed for every fit.
     verbose : int, default 0
         Print progress every `verbose` epochs; 0 prints nothing.
@@ -148,8 +168,16 @@ class OrdinalClassifier:
         head: str | Sequence[str] = "proportional_odds",
         loss: str = "nll",
         classes: Sequence[Label] | None = None,
-        hidden_dims: Sequence[int] = (32, 32),
+        hidden_dims: Sequence[int] | int = (32, 32),
+        n_layers: int | None = None,
+        normalization: str | None = None,
+        activation: str = "silu",
+        dropout: float = 0.0,
+        residual: bool = False,
+        feature_gates: bool | Sequence[int | str] = False,
+        categorical_features: Mapping[int | str, int] | None = None,
         head_options: Mapping[str, Any] | None = None,
+        frequency_init: bool = True,
         epochs: int = 200,
         batch_size: int = 128,
         learning_rate: float = 1e-3,
@@ -168,7 +196,15 @@ class OrdinalClassifier:
         self.loss = loss
         self.classes = classes
         self.hidden_dims = hidden_dims
+        self.n_layers = n_layers
+        self.normalization = normalization
+        self.activation = activation
+        self.dropout = dropout
+        self.residual = residual
+        self.feature_gates = feature_gates
+        self.categorical_features = categorical_features
         self.head_options = head_options
+        self.frequency_init = frequency_init
         self.epochs = epochs
         self.batch_size = batch_size
         self.learning_rate = learning_rate
@@ -261,8 +297,8 @@ class OrdinalClassifier:
         Parameters
         ----------
         X : array-like of shape (n_rows, n_features)
-            Finite numeric features. Missing values and categorical columns
-            need preprocessing first, for example in a scikit-learn Pipeline.
+            Numeric features and any declared categorical columns. Impute
+            missing values before fitting.
         y : array-like of shape (n_rows,)
             Category labels.
         sample_weight : array-like of shape (n_rows,), optional
@@ -280,8 +316,14 @@ class OrdinalClassifier:
             )
         if (X_val is None) != (y_val is None):
             raise ValueError("Pass X_val and y_val together.")
-        names = _feature_names(X)
-        X_array = features(X, name="X").numpy()
+        names = feature_names(X)
+        # Retain named columns and raw levels through splitting. Only the inner
+        # training rows may define the vocabulary of the fitted predictor.
+        X_array = (
+            feature_matrix(X, "X", mixed=True)
+            if self.categorical_features is not None
+            else features(X).numpy()
+        )
         y_array = _target_vector(y)
         classes = _infer_classes(y, y_array) if self.classes is None else class_order(self.classes)
         labels(y_array, classes, len(X_array), name="y")
@@ -297,25 +339,33 @@ class OrdinalClassifier:
             train_rows, valid_rows = stratified_split(
                 y_array, classes, (1 - fraction, fraction), seed=seed
             )
-            X_train, y_train = X_array[train_rows], y_array[train_rows]
-            X_valid, y_valid = X_array[valid_rows], y_array[valid_rows]
+            rows = X.iloc if names is not None and hasattr(X, "iloc") else X_array
+            X_train, y_train = rows[train_rows], y_array[train_rows]
+            X_valid, y_valid = rows[valid_rows], y_array[valid_rows]
             w_train = w_valid = None
             if sample_weight is not None:
                 w = weights(sample_weight, len(X_array)).numpy()
                 w_train, w_valid = w[train_rows], w[valid_rows]
         else:
             self._check_feature_names(X_val, names)
-            X_valid = features(X_val, X_array.shape[1], name="X_val").numpy()
+            X_valid = X_val
             y_valid = _target_vector(y_val)
-            labels(y_valid, classes, len(X_valid), name="y_val")
-            X_train, y_train = X_array, y_array
+            X_train, y_train = X, y_array
             w_train, w_valid = sample_weight, sample_weight_val
 
         options: dict[str, Any] = {
             "classes": classes,
             "loss": self.loss,
             "head_options": self.head_options,
+            "frequency_init": self.frequency_init,
             "hidden_dims": self.hidden_dims,
+            "n_layers": self.n_layers,
+            "normalization": self.normalization,
+            "activation": self.activation,
+            "dropout": self.dropout,
+            "residual": self.residual,
+            "feature_gates": self.feature_gates,
+            "categorical_features": self.categorical_features,
             "epochs": self.epochs,
             "batch_size": self.batch_size,
             "learning_rate": self.learning_rate,
@@ -361,7 +411,7 @@ class OrdinalClassifier:
         self.classes_ = np.asarray(classes)
         self.n_features_in_ = result.predictor.model.n_features
         if names is not None:
-            self.feature_names_in_ = names
+            self.feature_names_in_ = np.asarray(names, dtype=object)
         elif hasattr(self, "feature_names_in_"):
             del self.feature_names_in_
         self.head_ = result.head
@@ -423,13 +473,15 @@ class OrdinalClassifier:
         row_weights = weights(sample_weight, len(ranks)).numpy()
         return float(np.average(log_likelihood, weights=row_weights))
 
-    def _validated(self, X: ArrayLike) -> tuple[Predictor, np.ndarray]:
-        """The fitted predictor and X as a checked float64 matrix."""
+    def _validated(self, X: ArrayLike) -> tuple[Predictor, ArrayLike]:
+        """Check the original column order before using the fitted predictor."""
         if not hasattr(self, "predictor_"):
             raise _not_fitted_error_type()(
                 f"This {type(self).__name__} is not fitted yet; call fit before predicting."
             )
         self._check_feature_names(X, getattr(self, "feature_names_in_", None))
+        if self.predictor_.encoder is not None:
+            return self.predictor_, X
         rows = features(X, name="X").numpy()
         if rows.shape[1] != self.n_features_in_:
             raise ValueError(
@@ -439,24 +491,13 @@ class OrdinalClassifier:
         return self.predictor_, rows
 
     @staticmethod
-    def _check_feature_names(X: ArrayLike, expected: np.ndarray | None) -> None:
-        names = _feature_names(X)
+    def _check_feature_names(X: ArrayLike, expected: np.ndarray | tuple[str, ...] | None) -> None:
+        names = feature_names(X)
         if expected is not None and names is not None and not np.array_equal(names, expected):
             raise ValueError(
                 "The feature names differ from those seen in fit; pass the same "
                 f"columns in the same order. Expected {list(expected)}, got {list(names)}."
             )
-
-
-def _feature_names(X: Any) -> np.ndarray | None:
-    """String column names of a DataFrame-like X, or None."""
-    columns = getattr(X, "columns", None)
-    if columns is None:
-        return None
-    names = list(columns)
-    if not names or not all(isinstance(name, str) for name in names):
-        return None
-    return np.asarray(names, dtype=object)
 
 
 def _target_vector(y: Any) -> np.ndarray:

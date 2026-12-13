@@ -11,7 +11,6 @@ v0.1.0 proportional-odds model exactly.
 
 from __future__ import annotations
 
-import operator
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
@@ -20,64 +19,105 @@ from torch import nn
 
 from . import heads
 from .heads import make_head
+from .mlp import checked_integer, embedding_specs, gate_columns, hidden_widths, make_mlp
 
 
 class OrdinalModel(nn.Module):
     """Scaled features, a shared MLP, and a head returning category log probabilities.
 
-    hidden_dims=() gives a head applied directly to the scaled inputs, which for
-    the proportional-odds head is a linear ordered-logistic baseline.
+    With ``hidden_dims=()`` the head acts directly on the encoded inputs.
+    Numeric inputs and proportional odds give a linear ordered-logistic baseline.
     Input scaling is stored as buffers and fitted only on the training rows.
+
+    Supply explicit hidden widths or repeat one integer width with ``n_layers``.
+    Each hidden layer uses a linear transformation, optional normalization
+    (``"layernorm"`` or ``"batchnorm"``), the activation and optional dropout.
+    With ``residual=True``, add the layer input after dropout, using a learned
+    bias-free linear projection when input and output widths differ.
+
+    ``embeddings`` maps input column indices to (number of levels, embedding
+    width). For K known levels, pass integer codes 0 through K-1. Code K
+    returns the reserved zero vector. Each embedding replaces its column in
+    place. Only continuous columns are standardized.
+
+    ``feature_gates=True`` learns one global sigmoid multiplier per original
+    feature. A sequence selects individual columns. A categorical feature
+    has one multiplier for the entire embedding. The initial multiplier is
+    0.5 and ``gate_logits.sigmoid()`` follows ``feature_gates`` order.
     """
 
     # Registered as buffers in __init__; declared here so type checkers see tensors.
     feature_mean: torch.Tensor
     feature_scale: torch.Tensor
+    _gate_index: torch.Tensor
 
     def __init__(
         self,
         n_features: int,
         n_classes: int,
-        hidden_dims: Sequence[int] = (32, 32),
+        hidden_dims: int | Sequence[int] = (32, 32),
         head: str = "proportional_odds",
         head_options: Mapping[str, Any] | None = None,
         dtype: torch.dtype | None = None,
+        *,
+        n_layers: int | None = None,
+        normalization: str | None = None,
+        activation: str = "silu",
+        dropout: float = 0.0,
+        residual: bool = False,
+        feature_gates: bool | Sequence[int] = False,
+        embeddings: Mapping[int, tuple[int, int]] | None = None,
     ) -> None:
         super().__init__()
         # Plain Python values, whatever the caller passed (np.int64, np.str_, an
         # array of widths): `save` stores them, and weights-only loading rejects
-        # NumPy objects. operator.index also refuses fractional sizes.
-        try:
-            n_features, n_classes = operator.index(n_features), operator.index(n_classes)
-            hidden_dims = tuple(operator.index(width) for width in hidden_dims)
-        except TypeError as error:
-            raise TypeError("n_features, n_classes, and hidden_dims must be integers.") from error
-        if n_features < 1 or n_classes < 2 or any(width < 1 for width in hidden_dims):
-            raise ValueError("Require positive feature/hidden sizes and at least two classes.")
-        if isinstance(head, str):
-            head = str(head)
-        self.n_features = n_features
-        self.n_classes = n_classes
-        self.hidden_dims = hidden_dims
-        self.head_name = head
+        # NumPy objects. checked_integer also refuses fractional sizes.
+        self.n_features = checked_integer(n_features, "n_features")
+        self.n_classes = checked_integer(n_classes, "n_classes", minimum=2)
+        self.hidden_dims = hidden_widths(hidden_dims, n_layers)
+        self.head_name = str(head)
         self.head_options = {str(key): value for key, value in (head_options or {}).items()}
+        self.embeddings = embedding_specs(embeddings, self.n_features)
+        self.feature_gates = gate_columns(feature_gates, self.n_features)
 
-        layers = []
-        width = n_features
-        for next_width in self.hidden_dims:
-            layers.extend([nn.Linear(width, next_width), nn.SiLU()])
-            width = next_width
-        self.feature_net = nn.Sequential(*layers)
-        self.head = make_head(head, width, n_classes, **self.head_options)
+        self.embedding_layers = nn.ModuleDict(
+            {
+                str(index): nn.Embedding(levels + 1, dim, padding_idx=levels)
+                for index, (levels, dim) in self.embeddings.items()
+            }
+        )
+        self.gate_logits = (
+            nn.Parameter(torch.zeros(len(self.feature_gates))) if self.feature_gates else None
+        )
+        if self.feature_gates:
+            # A final constant multiplier handles unselected inputs. Each
+            # embedding component indexes the same gate as its source feature.
+            offsets = {column: i for i, column in enumerate(self.feature_gates)}
+            indices = [
+                offsets.get(column, len(offsets))
+                for column in range(self.n_features)
+                for _ in range(self.embeddings.get(column, (0, 1))[1])
+            ]
+            self.register_buffer("_gate_index", torch.tensor(indices), persistent=False)
+
+        width = self.n_features + sum(dim - 1 for _, dim in self.embeddings.values())
+        self.feature_net = make_mlp(
+            width, self.hidden_dims, normalization, activation, dropout, residual
+        )
+        self.normalization = None if normalization is None else str(normalization)
+        self.activation = str(activation)
+        self.dropout = float(dropout)
+        self.residual = residual
+        output_width = self.hidden_dims[-1] if self.hidden_dims else width
+        self.head = make_head(self.head_name, output_width, self.n_classes, **self.head_options)
         if dtype is not None:
-            self.feature_net.to(dtype)
-            self.head.to(dtype)
+            self.to(dtype)
 
         # Scaling statistics stay in float64 regardless of the parameter dtype:
         # they are registered after any cast above, so centering keeps the
         # precision that `data.features` preserved.
-        self.register_buffer("feature_mean", torch.zeros(n_features, dtype=torch.float64))
-        self.register_buffer("feature_scale", torch.ones(n_features, dtype=torch.float64))
+        self.register_buffer("feature_mean", torch.zeros(self.n_features, dtype=torch.float64))
+        self.register_buffer("feature_scale", torch.ones(self.n_features, dtype=torch.float64))
 
     @property
     def cutpoints(self) -> torch.Tensor:
@@ -98,14 +138,37 @@ class OrdinalModel(nn.Module):
         """The dtype of the network parameters, which need not be the buffer dtype."""
         return next(self.parameters()).dtype
 
+    def _numeric(self, X: torch.Tensor, start: int, stop: int) -> torch.Tensor:
+        # Center in float64 to preserve differences between large-offset values.
+        mean = self.feature_mean[start:stop].double()
+        scale = self.feature_scale[start:stop].double()
+        return ((X[:, start:stop].double() - mean) / scale).to(self.parameter_dtype)
+
     def shared_features(self, X: torch.Tensor) -> torch.Tensor:
-        """Standardize the inputs and apply the shared feature network."""
-        # Center and scale in float64, then cast: after centering the values are
-        # small and well conditioned, so the downcast costs no distinctions.
-        standardized = (
-            X.to(torch.float64) - self.feature_mean.to(torch.float64)
-        ) / self.feature_scale.to(torch.float64)
-        return self.feature_net(standardized.to(self.parameter_dtype))
+        """Encode, optionally gate, then transform an (n, n_features) matrix."""
+        if X.ndim != 2 or X.shape[1] != self.n_features:
+            raise ValueError(f"Expected a matrix with {self.n_features} features.")
+        parts = []
+        start = 0
+        for column, (levels, _) in self.embeddings.items():
+            if start < column:
+                parts.append(self._numeric(X, start, column))
+            values = X[:, column]
+            codes = values.long()
+            if not ((codes == values) & (codes >= 0) & (codes <= levels)).all():
+                raise ValueError(
+                    f"Embedding column {column} requires integer codes 0 through {levels} "
+                    f"({levels} means unknown)."
+                )
+            parts.append(self.embedding_layers[str(column)](codes))
+            start = column + 1
+        if start < self.n_features:
+            parts.append(self._numeric(X, start, self.n_features))
+        encoded = parts[0] if len(parts) == 1 else torch.cat(parts, dim=1)
+        if self.gate_logits is not None:
+            weights = torch.cat([self.gate_logits.sigmoid(), self.gate_logits.new_ones(1)])
+            encoded = encoded * weights[self._gate_index]
+        return self.feature_net(encoded)
 
     def latent_score(self, X: torch.Tensor) -> torch.Tensor:
         """Shared scalar score; only heads that define one have this method."""

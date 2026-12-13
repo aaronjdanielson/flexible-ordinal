@@ -12,14 +12,19 @@ Label = str | int
 """A category label: a string or an integer, never a float or a boolean."""
 
 
-def features(X: ArrayLike, n_features: int | None = None, name: str = "X") -> torch.Tensor:
-    """Convert a finite numeric matrix to a CPU float64 tensor.
+def feature_names(X: ArrayLike) -> tuple[str, ...] | None:
+    """String column names of a DataFrame-like X, or None."""
+    columns = getattr(X, "columns", None)
+    if columns is None:
+        return None
+    names = tuple(columns)
+    if not names or not all(isinstance(name, str) for name in names):
+        return None
+    return tuple(map(str, names))
 
-    Conversion is float64, not float32, so that large-offset predictors such as
-    unix timestamps keep their distinctions: 1700000001 and 1700000002 collapse
-    to one float32 value. Centering and scaling happen in this precision; the
-    model casts only the standardized values down to its parameter dtype.
-    """
+
+def feature_matrix(X: ArrayLike, name: str, *, mixed: bool = False) -> np.ndarray:
+    """Check matrix shape without learning categories or coercing mixed rows to strings."""
     if isinstance(X, torch.Tensor):
         X = X.detach().cpu().numpy()
     if hasattr(X, "toarray"):  # a SciPy sparse matrix or array
@@ -27,7 +32,7 @@ def features(X: ArrayLike, n_features: int | None = None, name: str = "X") -> to
             f"{name} is sparse, and sparse input is not supported; "
             f"convert it with {name}.toarray() if it fits in memory."
         )
-    array = np.asarray(X)
+    array = np.asarray(X, dtype=object if mixed else None)
     if array.ndim != 2:
         hint = (
             " Reshape your data with X.reshape(-1, 1) for one feature or X.reshape(1, -1) "
@@ -43,6 +48,18 @@ def features(X: ArrayLike, n_features: int | None = None, name: str = "X") -> to
             raise ValueError(
                 f"{name} has 0 {what}(s) (shape={array.shape}) while a minimum of 1 is required."
             )
+    return array
+
+
+def features(X: ArrayLike, n_features: int | None = None, name: str = "X") -> torch.Tensor:
+    """Convert a finite numeric matrix to a CPU float64 tensor.
+
+    Conversion is float64, not float32, so that large-offset predictors such as
+    unix timestamps keep their distinctions: 1700000001 and 1700000002 collapse
+    to one float32 value. Centering and scaling happen in this precision; the
+    model casts only the standardized values down to its parameter dtype.
+    """
+    array = feature_matrix(X, name)
     if array.dtype.kind == "c":
         raise ValueError(f"{name} contains complex numbers. Complex data not supported.")
     if array.dtype.kind == "O":  # numbers stored as objects convert; text does not
@@ -55,7 +72,10 @@ def features(X: ArrayLike, n_features: int | None = None, name: str = "X") -> to
                 f"{name} contains values that are neither numbers nor text ({error})."
             ) from error
     if array.dtype.kind not in "biuf":
-        raise ValueError(f"Encode categorical predictors in {name} as numeric columns first.")
+        raise ValueError(
+            f"Encode categorical predictors in {name} as numeric columns first, "
+            "or use categorical_features."
+        )
     # torch rejects negative strides, as in X[::-1]; copy only when needed.
     tensor = torch.tensor(np.ascontiguousarray(array), dtype=torch.float64)
     if not torch.isfinite(tensor).all():

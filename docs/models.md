@@ -11,8 +11,11 @@ note ([PDF](https://github.com/aaronjdanielson/flexible-ordinal/releases/latest/
 
 ```mermaid
 flowchart LR
-    X["Numeric features"] --> S["Standardize<br/>(training-row statistics)"]
-    S --> F["Shared MLP<br/>hidden_dims"]
+    X["Numeric inputs"] --> S["Optional standardization"]
+    C["Categorical inputs"] --> E["Learned embeddings"]
+    S --> G["Optional feature gates"]
+    E --> G
+    G --> F["Shared MLP"]
     F --> PO["proportional_odds"]
     F --> CU["cumulative"]
     F --> CO["continuation"]
@@ -31,6 +34,29 @@ flowchart LR
     P --> L2["loss: cumulative_bce"]
     P --> L3["loss: rps"]
 ```
+
+## Feature network
+
+The network replaces each categorical column with a learned vector and
+optionally standardizes numeric columns. A selected input $j$ with scalar
+or vector representation $z_j$ receives a learned gate
+$\sigma(a_j)z_j$, with $a_j$ initialized at zero. Ungated inputs pass through
+unchanged. The model concatenates the results in input column order and
+applies the shared hidden layers before the chosen head.
+
+With `residual=True`, hidden layer $\ell$ computes
+
+$$
+h_{\ell+1} = S_\ell h_\ell + F_\ell(h_\ell).
+$$
+
+The first input $h_0$ is the concatenated, gated representation. The branch
+$F_\ell$ applies a linear layer, optional normalization, activation and optional
+dropout in that order. The shortcut $S_\ell$ is the identity for equal widths
+and a learned linear map without a bias otherwise. The probability head
+receives the final sum. See
+[Configuring the feature network](user-guide.md#configuring-the-feature-network)
+for a mixed-input example and the layer settings.
 
 ## Notation
 
@@ -89,6 +115,18 @@ float64, and the result is checked to sum to one rather than being clipped or
 renormalized. A `ProportionalOddsHead` exposes `cutpoints` (in float64), and the
 model exposes `latent_score(X)` for this head and the adjacent-category head;
 other heads do not define these.
+
+**Initialization.** `fit` starts this head at the training category
+frequencies. Let $\hat F_k$ be the share of training rows in categories
+$1,\ldots,k$, weighted when `sample_weight` is given, and
+$b_k=\operatorname{logit}\hat F_k$. The score layer's weights start at zero and
+its bias at $-b_1$, and the cutpoints at $\alpha_k=b_k-b_1$, so
+$C_k(x)=\sigma(b_k)=\hat F_k$ for every input. Training therefore begins at the
+maximum-likelihood fit of the model without predictors, and the rest of the
+network keeps its random initialization. With `frequency_init=False`, the score
+layer keeps PyTorch's random initialization and the cutpoints start evenly
+spaced, at $\alpha_k=(k-1)\log 2$. A directly constructed `OrdinalModel` also
+has this random start, because `fit` applies the frequency start.
 
 ### Flexible cumulative (ONTRAM-style)
 
