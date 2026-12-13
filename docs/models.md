@@ -9,6 +9,29 @@ identification constraints, and numerical identities are derived in the methods
 note ([PDF](https://github.com/aaronjdanielson/flexible-ordinal/releases/latest/download/ordinal_methods.pdf),
 [LaTeX source](ordinal_methods.tex)).
 
+```mermaid
+flowchart LR
+    X["Numeric features"] --> S["Standardize<br/>(training-row statistics)"]
+    S --> F["Shared MLP<br/>hidden_dims"]
+    F --> PO["proportional_odds"]
+    F --> CU["cumulative"]
+    F --> CO["continuation"]
+    F --> AD["adjacent"]
+    F --> LC["log_concave"]
+    F --> SC["s_concave"]
+    F --> SM["softmax"]
+    PO --> P["Category log probabilities<br/>(n × K)"]
+    CU --> P
+    CO --> P
+    AD --> P
+    LC --> P
+    SC --> P
+    SM --> P
+    P --> L1["loss: nll"]
+    P --> L2["loss: cumulative_bce"]
+    P --> L3["loss: rps"]
+```
+
 ## Notation
 
 Let the mathematical category ranks be $Y\in\lbrace 1,\ldots,K\rbrace$, listed in

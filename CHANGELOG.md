@@ -7,6 +7,10 @@ change the API).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
+First release on PyPI.
+
 ### Fixed
 
 - `stratified_split` no longer leaves a held-out split empty for a category that
@@ -31,6 +35,31 @@ change the API).
 
 ### Added
 
+- `OrdinalClassifier`, a scikit-learn-style estimator: `fit(X, y)` holds out a
+  stratified validation share (or takes `X_val` and `y_val`), and the estimator
+  provides `predict`, `predict_proba`, `predict_log_proba`, `predict_cdf`,
+  `predict_expected`, `sample`, and `score` (mean log-likelihood). It supports
+  `get_params`/`set_params`, `clone`, `Pipeline`, `GridSearchCV`, and
+  cross-validation, and passes scikit-learn's estimator checks except two
+  documented ones, without depending on scikit-learn. Integer labels and ordered
+  pandas Categoricals need no `classes=`.
+- `select_head` and `HeadSelection`: fit several heads on the same split and
+  keep the one with the lowest validation NLL. `OrdinalClassifier(head="auto")`
+  or a list of heads does the same.
+- Sample weights: `sample_weight` and `sample_weight_valid` in `fit`,
+  `sample_weight` in `OrdinalClassifier.fit` and `score`, and an optional
+  `sample_weight` argument in every loss in `LOSSES`. Unweighted fits are
+  unchanged.
+- `optimizer` and `optimizer_options` in `fit` and `OrdinalClassifier`: Adam
+  (still the default), AdamW, SGD, RMSprop by name (see `OPTIMIZERS`), or any
+  `torch.optim.Optimizer` class.
+- `verbose` in `fit` and `OrdinalClassifier` prints the training objective and
+  validation NLL every `verbose` epochs.
+- `Predictor.predict_expected`: the expected value of numeric category scores.
+- `batch_size` in every `Predictor` prediction method, not only
+  `predict_log_proba`.
+- User-guide sections on the estimator, choosing a head, sample weights,
+  optimizers, and reading the coefficients of a linear proportional-odds model.
 - `adjacent` head: adjacent-category logits with one shared score (proportional
   adjacent odds), the third classical ordinal family beside the cumulative and
   continuation-ratio models.
@@ -51,10 +80,13 @@ change the API).
   `FitResult.epochs_run`.
 - Top-level exports `calibration`, `score_predictions`, and `__version__`.
 - GBM helpers: `X_test` is optional, and `GBMPredictor.predict_proba`.
-- Type hints on the public API, and a `py.typed` marker.
-- Continuous integration (lint, tests on Linux and macOS, sdist and wheel checks)
-  and a release workflow that attaches the distributions and compiled reports to
-  each GitHub Release.
+- Distribution on PyPI: `pip install flexible-ordinal`.
+- Type hints on the public API, checked with mypy, and a `py.typed` marker.
+- Continuous integration (lint, type checking, tests on Linux and macOS and with
+  the oldest supported NumPy, PyTorch, and scikit-learn, and sdist and wheel
+  checks) and a release workflow that publishes to PyPI through trusted
+  publishing and attaches the distributions and compiled reports to each GitHub
+  Release.
 - `CONTRIBUTING.md`, `CITATION.cff`, and topic pages under `docs/`.
 
 ### Changed
@@ -62,7 +94,10 @@ change the API).
 - Invalid `head_options` raise `ValueError` naming the head, rather than a
   `TypeError` from its constructor.
 - Input-validation errors name the offending argument (`X_valid`, `y_train`, ...)
-  and list labels that are not among `classes`.
+  and list labels that are not among `classes`. They also say what is wrong
+  with a non-matrix, empty, complex, sparse, text, or non-finite `X`; sparse
+  input raises `TypeError`.
+- `Predictor.predict` rejects an unknown `rule` before computing predictions.
 - With `download=False`, a cached dataset that fails its checksum is kept for
   inspection and reported as such, rather than deleted and reported as missing.
 - `calibration` rejects a non-positive or non-integer `n_bins`.
@@ -74,6 +109,10 @@ change the API).
   list for a threshold with no training rows on one side.
 - The minimum supported PyTorch is 2.3, the first release built against NumPy 2.
 - Code is formatted and linted with Ruff.
+- Development tools moved from the `dev` extra to the `dev` dependency group
+  (PEP 735), so they are no longer part of the published package metadata.
+  Install them with `pip install -e '.[benchmark]' --group dev` (pip 25.1 or
+  later).
 
 ### Removed
 
@@ -104,4 +143,5 @@ change the API).
   CPU training with validation early stopping, prediction, evaluation, and
   checkpoints.
 
-[Unreleased]: https://github.com/aaronjdanielson/flexible-ordinal/commits/main
+[Unreleased]: https://github.com/aaronjdanielson/flexible-ordinal/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/aaronjdanielson/flexible-ordinal/releases/tag/v0.3.0

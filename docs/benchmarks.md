@@ -104,7 +104,7 @@ is nevertheless not an exact implementation-level symmetry of every ordinal head
 `flexible_ordinal.gbm` requires the optional `benchmark` extra (scikit-learn):
 
 ```bash
-python -m pip install "flexible-ordinal[benchmark] @ git+https://github.com/aaronjdanielson/flexible-ordinal"
+python -m pip install "flexible-ordinal[benchmark]"
 ```
 
 Importing it without scikit-learn raises an error naming the extra. Nothing in

@@ -288,7 +288,8 @@ def fit_ordinal_gbm(
     # Per threshold: a fitted binary model, or a constant survival probability
     # when every training row falls on one side of it.
     thresholds: list[Any] = []
-    iterations, histories = [], []
+    iterations: list[int] = []
+    histories: list[list[dict[str, float]]] = []
     for k in range(len(classes) - 1):
         binary_train = (ranks["train"] > k).astype(int)
         binary_valid = (ranks["valid"] > k).astype(int)

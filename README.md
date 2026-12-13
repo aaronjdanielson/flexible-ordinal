@@ -3,8 +3,9 @@
 **Neural ordinal regression in PyTorch, with interchangeable probability heads and training losses under one training loop.**
 
 [![CI](https://github.com/aaronjdanielson/flexible-ordinal/actions/workflows/ci.yml/badge.svg)](https://github.com/aaronjdanielson/flexible-ordinal/actions/workflows/ci.yml)
-[![Python 3.10–3.14](https://img.shields.io/badge/python-3.10%E2%80%933.14-blue)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/flexible-ordinal)](https://pypi.org/project/flexible-ordinal/)
+[![Python versions](https://img.shields.io/pypi/pyversions/flexible-ordinal)](https://pypi.org/project/flexible-ordinal/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/LICENSE)
 
 Ordered outcomes such as ratings, severity grades, and quality scores carry
 information that a multiclass classifier ignores. `flexible-ordinal` fits neural
@@ -24,52 +25,42 @@ the two are chosen independently.
   loss, and checkpoints are always selected by validation NLL.
 - **Careful numerics**: category log probabilities are computed in log space
   without clipping, and normalization is checked rather than imposed.
+- **A scikit-learn-style estimator**: `OrdinalClassifier` with `fit`,
+  `predict`, `predict_proba`, and `score`, which works in pipelines and grid
+  searches, chooses among heads by validation NLL, and accepts row weights.
 - **Evaluation built in**: NLL, RPS, accuracy, rank MAE, and cumulative and
   class-wise reliability tables, for live models or saved predictions.
 - **Benchmarks**: seven checksum-verified public datasets, a stratified splitter,
   gradient-boosting baselines, and a reproducible comparison runner.
 
-```mermaid
-flowchart LR
-    X["Numeric features"] --> S["Standardize<br/>(training-row statistics)"]
-    S --> F["Shared MLP<br/>hidden_dims"]
-    F --> PO["proportional_odds"]
-    F --> CU["cumulative"]
-    F --> CO["continuation"]
-    F --> AD["adjacent"]
-    F --> LC["log_concave"]
-    F --> SC["s_concave"]
-    F --> SM["softmax"]
-    PO --> P["Category log probabilities<br/>(n × K)"]
-    CU --> P
-    CO --> P
-    AD --> P
-    LC --> P
-    SC --> P
-    SM --> P
-    P --> L1["loss: nll"]
-    P --> L2["loss: cumulative_bce"]
-    P --> L3["loss: rps"]
-```
-
 ## Installation
 
-The package is not yet on PyPI. Install it from GitHub (Python 3.10 or later):
-
 ```bash
-python -m pip install "flexible-ordinal @ git+https://github.com/aaronjdanielson/flexible-ordinal"
+python -m pip install flexible-ordinal
 ```
 
-The core requires only NumPy and PyTorch. The gradient-boosting baselines need
-the optional `benchmark` extra, which adds scikit-learn:
+The package needs Python 3.10 or later, and the core requires only NumPy and
+PyTorch. `OrdinalClassifier` works with scikit-learn when it is installed but
+does not need it. The gradient-boosting baselines need the optional `benchmark`
+extra, which adds scikit-learn:
 
 ```bash
-python -m pip install "flexible-ordinal[benchmark] @ git+https://github.com/aaronjdanielson/flexible-ordinal"
+python -m pip install "flexible-ordinal[benchmark]"
 ```
 
-To pin a specific release or commit, append `@<tag-or-commit>` to the URL. A
-consuming project can record the same requirement string in its own
-`pyproject.toml`. For a development install, see [CONTRIBUTING.md](CONTRIBUTING.md).
+Training runs on the CPU. On Linux, pip installs the CUDA build of PyTorch by
+default, which is several gigabytes; to use the much smaller CPU-only build,
+install PyTorch first:
+
+```bash
+python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+python -m pip install flexible-ordinal
+```
+
+To install the development version from GitHub, use
+`python -m pip install "flexible-ordinal @ git+https://github.com/aaronjdanielson/flexible-ordinal"`.
+For a development install, see
+[CONTRIBUTING.md](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/CONTRIBUTING.md).
 
 ## Quickstart
 
@@ -77,28 +68,74 @@ This example generates data locally and requires no downloads.
 
 ```python
 import numpy as np
+from flexible_ordinal import OrdinalClassifier
+
+rng = np.random.default_rng(7)
+X = rng.normal(size=(1000, 5))
+latent = 1.2 * X[:, 0] - 0.8 * X[:, 1] + 0.5 * X[:, 2] * X[:, 3] + rng.logistic(size=1000)
+classes = ["poor", "fair", "good", "excellent"]                # lowest to highest
+y = np.asarray(classes)[np.digitize(latent, [-1.0, 0.0, 1.0])]
+X_train, X_test, y_train, y_test = X[:800], X[800:], y[:800], y[800:]
+
+model = OrdinalClassifier(
+    classes=classes,           # string labels need an order; integer labels are sorted
+    head="proportional_odds",  # a list of heads, or "auto", picks by validation NLL
+    hidden_dims=(32, 32),      # () gives a linear model
+    epochs=1000,               # upper limit; early stopping chooses the epoch
+    patience=100,
+    learning_rate=1e-3,
+    weight_decay=1e-4,
+    optimizer="adam",          # "adamw", "sgd", "rmsprop", or a torch.optim class
+)
+model.fit(X_train, y_train)    # holds out 20% of the rows, stratified, to choose the epoch
+
+model.predict(X_test)          # most probable category; rule="median" for the median
+model.predict_proba(X_test)    # one column per category, in the order of model.classes_
+model.score(X_test, y_test)    # mean log-likelihood per row; higher is better
+print(model.best_epoch_, model.n_iter_, model.stop_reason_)
+```
+
+The estimator also predicts cumulative probabilities (`predict_cdf`), expected
+scores (`predict_expected`), and conditional outcome draws (`sample`), and
+accepts row weights in `fit(X, y, sample_weight=w)`. It follows scikit-learn's
+conventions without requiring scikit-learn, so it works in a `Pipeline` that
+handles missing values or categorical columns, and in `GridSearchCV`, whose
+default scoring is then the log-likelihood:
+
+```python
+from sklearn.impute import SimpleImputer
+from sklearn.model_selection import GridSearchCV
+from sklearn.pipeline import make_pipeline
+
+pipeline = make_pipeline(SimpleImputer(), OrdinalClassifier(classes=classes))
+grid = {
+    "ordinalclassifier__head": ["proportional_odds", "log_concave"],
+    "ordinalclassifier__weight_decay": [1e-4, 1e-2],
+}
+search = GridSearchCV(pipeline, grid, cv=5).fit(X_train, y_train)
+print(search.best_params_)
+```
+
+`fit()` is the lower-level function underneath, for an explicit validation split:
+
+```python
 from flexible_ordinal import evaluate, fit, load, save
 from flexible_ordinal.datasets import stratified_split
 
-rng = np.random.default_rng(7)
-X = rng.normal(size=(600, 5))
-latent = 1.2 * X[:, 0] - 0.8 * X[:, 1] + 0.5 * X[:, 2] * X[:, 3] + rng.logistic(size=600)
-classes = ("poor", "fair", "good", "excellent")            # lowest to highest
-y = np.asarray(classes)[np.digitize(latent, [-1.0, 0.0, 1.0])]
 train, valid, test = stratified_split(y, classes, seed=0)
-
 result = fit(X[train], y[train], X[valid], y[valid], classes=classes,
-             head="proportional_odds", loss="nll", epochs=1000, patience=100, seed=42)
-print(evaluate(result.predictor, X[test], y[test]))         # nll, rps, accuracy, rank_mae
-print(result.best_epoch, result.epochs_run, result.stop_reason)
+             head="log_concave", epochs=1000, patience=100, seed=42)
+print(evaluate(result.predictor, X[test], y[test]))       # nll, rps, accuracy, rank_mae
 
-save(result.predictor, "artifacts/ordinal.pt")
-probabilities = load("artifacts/ordinal.pt").predict_proba(X[test])  # columns follow classes
+save(result.predictor, "artifacts/ordinal.pt")           # or save(model.predictor_, ...)
+probabilities = load("artifacts/ordinal.pt").predict_proba(X[test])
 ```
 
-Predictors also return cumulative probabilities, mode or median labels, and
-conditional outcome draws. The [user guide](docs/user-guide.md) covers input
-requirements, every `fit()` argument, checkpoint selection, and prediction.
+The
+[user guide](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/user-guide.md)
+covers input requirements, every training argument, choosing a head, sample
+weights, optimizers, checkpoint selection, prediction, and reading the
+coefficients of a linear model.
 
 ## Heads and losses at a glance
 
@@ -111,41 +148,42 @@ Choose the probability model with `head=` and the training objective with `loss=
 | `continuation` | Sequence of conditional continuation probabilities | Category probabilities follow a sequential factorization | CORN ([Shi, Cao and Raschka, 2023](https://arxiv.org/abs/2111.08851)) |
 | `adjacent` | Adjacent-category logits with a shared nonlinear score | All adjacent-category log odds share the same covariate effect | Adjacent-category logit model ([Agresti, 2010](https://doi.org/10.1002/9780470594001)) |
 | `log_concave` | Category log probabilities concave in the rank, with input-dependent shape | Every conditional distribution is unimodal | ORD-ACL ([Yamasaki, 2022](https://openreview.net/forum?id=1l0sClLiPc)), with softplus in place of exp; contains the binomial and Poisson heads of [Beckham and Pal (2017)](https://arxiv.org/abs/1705.05278) |
-| `s_concave` | The log-concave head with one learned tail index $\gamma<0$: weights $(1+\gamma w_k)^{1/\gamma}$ for a concave $w$ | Every conditional distribution is unimodal; tails may be heavier than log-concave | Discrete s-concavity ([Han and Wellner, 2016](https://doi.org/10.1214/15-AOS1408)) as an ordinal likelihood; nests `log_concave` as $\gamma\to 0$ |
+| `s_concave` | The log-concave head with one learned tail index γ < 0: weights (1 + γw<sub>k</sub>)<sup>1/γ</sup> for a concave w | Every conditional distribution is unimodal; tails may be heavier than log-concave | Discrete s-concavity ([Han and Wellner, 2016](https://doi.org/10.1214/15-AOS1408)) as an ordinal likelihood; nests `log_concave` as γ → 0 |
 | `softmax` | Multiclass logits normalized by softmax | No explicit ordering constraint | Multiclass control |
 
 | `loss=` | Per-observation objective |
 | --- | --- |
-| `nll` (default) | $-\log p_y(x)$ |
-| `cumulative_bce` | Mean binary cross-entropy for the events $Y\leq k$, over the $K-1$ boundaries; with `proportional_odds`, a CORAL-style objective ([Cao, Mirjalili and Raschka, 2020](https://arxiv.org/abs/1901.07884)) |
-| `rps` | $\frac{1}{K-1}\sum_{k=1}^{K-1}\left(C_k(x)-\mathbf{1}[y\leq k]\right)^2$ |
+| `nll` (default) | −log p<sub>y</sub>(x) |
+| `cumulative_bce` | Mean binary cross-entropy for the events Y ≤ k, over the K − 1 boundaries; with `proportional_odds`, a CORAL-style objective ([Cao, Mirjalili and Raschka, 2020](https://arxiv.org/abs/1901.07884)) |
+| `rps` | Mean over the K − 1 boundaries of (C<sub>k</sub>(x) − 1[y ≤ k])<sup>2</sup> |
 
-Here $p_k(x)=P(Y=k\mid x)$ and $C_k(x)=P(Y\leq k\mid x)$ for categories
-$k=1,\ldots,K$. The default model is
+Here p<sub>k</sub>(x) = P(Y = k | x) and C<sub>k</sub>(x) = P(Y ≤ k | x) for
+categories k = 1, …, K. The default model is
 
-$$
-C_k(x)=\sigma\left(\alpha_k-f_\theta(x)\right),\qquad k=1,\ldots,K-1,
-$$
+<p align="center">C<sub>k</sub>(x) = σ(α<sub>k</sub> − f<sub>θ</sub>(x)),&emsp;k = 1, …, K − 1,</p>
 
-with a nonlinear score $f_\theta$, the first cutpoint anchored at $\alpha_1=0$,
-and positive gaps between later cutpoints. The method names describe related
-implementations, not complete reproductions of the original papers; the
-differences are listed in [Models and training objectives](docs/models.md).
+with a nonlinear score f<sub>θ</sub>, the first cutpoint anchored at
+α<sub>1</sub> = 0, and positive gaps between later cutpoints. The method names
+describe related implementations, not complete reproductions of the original
+papers; the differences, and a diagram of how the heads and losses fit together,
+are in
+[Models and training objectives](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/models.md).
 
 ## Evaluation and calibration
 
 ```python
 from flexible_ordinal import calibration, score_predictions
 
-log_p = result.predictor.predict_log_proba(X[test])
-print(score_predictions(log_p, y[test], classes=classes))  # same keys as evaluate()
-reliability = calibration(log_p, y[test], classes=classes, n_bins=10)
+log_p = model.predict_log_proba(X_test)
+print(score_predictions(log_p, y_test, classes=classes))   # same keys as evaluate()
+reliability = calibration(log_p, y_test, classes=classes, n_bins=10)
 print(reliability["cumulative_ece"], reliability["classwise_ece"])
 ```
 
 `reliability["rows"]` holds the per-bin counts, mean predictions, and observed
-frequencies. See [Evaluation and calibration](docs/evaluation.md) for metric
-definitions and guidance on interpreting reliability summaries.
+frequencies. See
+[Evaluation and calibration](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/evaluation.md)
+for metric definitions and guidance on interpreting reliability summaries.
 
 ## Benchmark datasets
 
@@ -170,52 +208,55 @@ train, valid, test = stratified_split(data.y, data.classes, seed=0)
 ```
 
 Sources, caching, splitting rules, and the separate published Fireman partition
-are described in [Benchmark datasets](docs/datasets.md). Comparing heads across
-datasets, the `benchmarks/compare.py` runner, category-order controls, and the
-gradient-boosting baselines are covered in
-[Benchmarks and baselines](docs/benchmarks.md).
+are described in
+[Benchmark datasets](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/datasets.md).
+Comparing heads across datasets, the `benchmarks/compare.py` runner,
+category-order controls, and the gradient-boosting baselines are covered in
+[Benchmarks and baselines](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/benchmarks.md).
 
 ## Examples
 
-- [`examples/train_demo.py`](examples/train_demo.py) fits a model to simulated
-  data, evaluates it, saves and reloads the checkpoint, and writes the history
-  and metrics:
+- [`examples/train_demo.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_demo.py)
+  fits a model to simulated data, evaluates it, saves and reloads the
+  checkpoint, and writes the history and metrics:
 
   ```bash
   python examples/train_demo.py --output artifacts/demo
   ```
 
-- [`benchmarks/compare.py`](benchmarks/compare.py) runs the paired benchmark
-  comparison from a source checkout.
+- [`benchmarks/compare.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/benchmarks/compare.py)
+  runs the paired benchmark comparison from a source checkout, and
+  [`benchmarks/simulate.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/benchmarks/simulate.py)
+  scores the heads against known category probabilities.
 
 ## Documentation
 
-- [User guide](docs/user-guide.md): inputs, training, checkpoint selection,
-  prediction, saving and loading, custom training loops
-- [Models and training objectives](docs/models.md): parameterizations,
-  identification, and relation to published methods
-- [Evaluation and calibration](docs/evaluation.md)
-- [Benchmark datasets](docs/datasets.md)
-- [Benchmarks and baselines](docs/benchmarks.md)
+- [User guide](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/user-guide.md):
+  the estimator and `fit()`, inputs, choosing a head, sample weights, optimizers,
+  prediction, linear-model coefficients, saving and loading, custom training loops
+- [Models and training objectives](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/models.md):
+  parameterizations, identification, and relation to published methods
+- [Evaluation and calibration](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/evaluation.md)
+- [Benchmark datasets](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/datasets.md)
+- [Benchmarks and baselines](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/benchmarks.md)
 - Methods note: probability models, objectives, identification, numerical
   evaluation, and references
   ([PDF](https://github.com/aaronjdanielson/flexible-ordinal/releases/latest/download/ordinal_methods.pdf),
-  [LaTeX](docs/ordinal_methods.tex))
+  [LaTeX](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/ordinal_methods.tex))
 - Results report: experimental protocol, benchmark measurements, and limits on
   their interpretation
   ([PDF](https://github.com/aaronjdanielson/flexible-ordinal/releases/latest/download/ordinal_results.pdf),
-  [LaTeX](docs/ordinal_results.tex))
+  [LaTeX](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/ordinal_results.tex))
 
 ## Status and scope
 
 - **Alpha.** The API may change between 0.x releases; changes are recorded in
-  [CHANGELOG.md](CHANGELOG.md).
+  the [changelog](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/CHANGELOG.md).
 - **CPU training.** The high-level training API runs on CPU, and predictions are
   returned as NumPy arrays.
 - **Point estimation.** Parameters are estimated by optimization. `sample()` draws
   outcomes at the fitted parameters; Bayesian posterior sampling and
   multiple-imputation inference are outside the current implementation.
-- **Not yet on PyPI.** Install from GitHub as shown above.
 
 ## Roadmap
 
@@ -225,26 +266,25 @@ gradient-boosting baselines are covered in
   the input.)
 - Conformal prediction sets: contiguous ranges of categories with a
   finite-sample coverage guarantee, computed from any head's probabilities.
-- A known-probability simulation study with paired category-order controls,
-  alongside the real-data benchmark.
+- A full report of the known-probability simulation in `benchmarks/simulate.py`,
+  with paired category-order controls, alongside the real-data benchmark.
 - Re-running the reported benchmark against a tagged release, so every reported
   number is traceable to a source revision.
-- Leakage-free preprocessing helpers for missing values and categorical
-  predictors, and a loader for user-supplied data.
 - Support for user-supplied split files in the comparison runner, for grouped or
   temporal data.
 
 ## Citation
 
 If you use this software, please cite it. GitHub's "Cite this repository" button
-provides formatted citations from [CITATION.cff](CITATION.cff).
+provides formatted citations from
+[CITATION.cff](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/CITATION.cff).
 
 ```bibtex
 @software{danielson_flexible_ordinal,
   author  = {Danielson, Aaron},
   title   = {flexible-ordinal: Neural ordinal regression with interchangeable probability heads and losses},
   year    = {2026},
-  version = {0.2.0},
+  version = {0.3.0},
   url     = {https://github.com/aaronjdanielson/flexible-ordinal}
 }
 ```
@@ -256,9 +296,10 @@ Please also cite the original methods you use: CORAL
 
 ## Contributing
 
-Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md)
+Bug reports and pull requests are welcome. See
+[CONTRIBUTING.md](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/CONTRIBUTING.md)
 for the development setup, tests, and conventions.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/LICENSE).

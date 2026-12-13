@@ -4,7 +4,7 @@
 
 | Page | Contents |
 | --- | --- |
-| [User guide](user-guide.md) | Input requirements, `fit()` arguments, training history, prediction, saving and loading, custom training loops |
+| [User guide](user-guide.md) | The `OrdinalClassifier` estimator and the `fit()` function, input requirements, choosing a head, sample weights, optimizers, prediction, linear-model coefficients, saving and loading, custom training loops |
 | [Models and training objectives](models.md) | The seven probability heads, the three losses, identification, and relation to published methods |
 | [Evaluation and calibration](evaluation.md) | Predictive scores, scoring saved predictions, and reliability tables |
 | [Benchmark datasets](datasets.md) | Downloading and verifying the seven benchmarks, and stratified splitting |

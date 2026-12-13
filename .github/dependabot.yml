@@ -1,5 +1,7 @@
-# Keep workflow actions current. Python dependencies are declared as minimum
-# versions, as a library should, so there are no pins for Dependabot to bump.
+# Keep workflow actions current, including the commit-pinned ones in release.yml.
+# Python dependencies are declared as minimum versions, as a library should; the
+# ruff and mypy pins in pyproject.toml's dependency groups are bumped by hand,
+# because a new release can change lint and type-check results.
 version: 2
 updates:
   - package-ecosystem: github-actions

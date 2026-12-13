@@ -68,7 +68,7 @@ subject to integer rounding:
 - Integer rounding and these coverage rules take precedence over exact
   proportions.
 
-> **Changed after v0.2.0.** In v0.2.0, a category with three to six rows could
+> **Changed in v0.3.0.** In v0.2.0, a category with three to six rows could
 > receive no validation rows (for example, five rows were split 3/0/2 rather
 > than 3/1/1). Only those categories' rows move; the random stream is unchanged.
 > Among the benchmarks this affects `esl` category 9 (4 rows: 2/0/2 → 2/1/1) and

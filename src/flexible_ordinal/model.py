@@ -12,7 +12,7 @@ v0.1.0 proportional-odds model exactly.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -28,6 +28,10 @@ class OrdinalModel(nn.Module):
     the proportional-odds head is a linear ordered-logistic baseline.
     Input scaling is stored as buffers and fitted only on the training rows.
     """
+
+    # Registered as buffers in __init__; declared here so type checkers see tensors.
+    feature_mean: torch.Tensor
+    feature_scale: torch.Tensor
 
     def __init__(
         self,
@@ -67,9 +71,9 @@ class OrdinalModel(nn.Module):
     @property
     def cutpoints(self) -> torch.Tensor:
         """Global cutpoints; only heads that define them have this property."""
-        return self.head.cutpoints
+        return cast(torch.Tensor, self.head.cutpoints)
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> torch.Tensor | nn.Module:
         # A property raising AttributeError falls through to nn.Module.__getattr__,
         # which would replace the explanation with a generic message. hasattr()
         # still reports False, which is the contract generic code should rely on.
@@ -94,9 +98,10 @@ class OrdinalModel(nn.Module):
 
     def latent_score(self, X: torch.Tensor) -> torch.Tensor:
         """Shared scalar score; only heads that define one have this method."""
-        if not hasattr(self.head, "latent_score"):
+        score = getattr(self.head, "latent_score", None)
+        if score is None:
             raise AttributeError(f"The {self.head_name!r} head has no shared scalar score.")
-        return self.head.latent_score(self.shared_features(X))
+        return score(self.shared_features(X))
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         """Return (rows, K) normalized category log probabilities.

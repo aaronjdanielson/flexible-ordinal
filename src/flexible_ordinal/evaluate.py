@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import numbers
 from collections.abc import Sequence
-from dataclasses import dataclass
 from typing import Any, Protocol
 
 import numpy as np
@@ -50,7 +49,11 @@ def evaluate(predictor: SupportsLogProba, X: ArrayLike, y: ArrayLike) -> dict[st
         Lower is better for all but accuracy.
     """
     log_p = predictor.predict_log_proba(X)
-    ranks = labels(y, predictor.classes, len(log_p)).numpy()
+    return _scores(log_p, labels(y, predictor.classes, len(log_p)).numpy())
+
+
+def _scores(log_p: np.ndarray, ranks: np.ndarray) -> dict[str, float]:
+    """The `evaluate` metrics for (rows, K) log probabilities and zero-based ranks."""
     p = np.exp(log_p)
     median = median_ranks(p)
     # Share one RPS definition with training rather than restating it here.
@@ -63,7 +66,6 @@ def evaluate(predictor: SupportsLogProba, X: ArrayLike, y: ArrayLike) -> dict[st
     }
 
 
-@dataclass
 class StoredPredictions:
     """Saved log probabilities presented as a Predictor for scoring.
 
@@ -73,17 +75,17 @@ class StoredPredictions:
     map back to the original order before storing.
     """
 
-    log_proba: np.ndarray
-    classes: tuple[Label, ...]
-
-    def __post_init__(self) -> None:
-        self.log_proba = np.asarray(self.log_proba, dtype=np.float64)
+    def __init__(self, log_proba: ArrayLike, classes: Sequence[Label]) -> None:
+        self.log_proba: np.ndarray = np.asarray(log_proba, dtype=np.float64)
         if self.log_proba.ndim != 2:
             raise ValueError("log_proba must be a (rows, K) matrix.")
-        self.classes = class_order(self.classes)
+        self.classes: tuple[Label, ...] = class_order(classes)
         if self.log_proba.shape[1] != len(self.classes):
             raise ValueError("log_proba columns must match the number of classes.")
         assert_normalized(torch.from_numpy(self.log_proba))
+
+    def __repr__(self) -> str:
+        return f"StoredPredictions(rows={len(self.log_proba)}, classes={self.classes!r})"
 
     def predict_log_proba(self, X: Any = None) -> np.ndarray:
         return self.log_proba
@@ -98,7 +100,8 @@ def score_predictions(
 
     Returns the same metrics as `evaluate`. Columns must follow `classes`.
     """
-    return evaluate(StoredPredictions(log_proba, classes), None, y)
+    stored = StoredPredictions(log_proba, classes)
+    return _scores(stored.log_proba, labels(y, stored.classes, len(stored.log_proba)).numpy())
 
 
 def _bin_events(probability, outcome, n_bins):

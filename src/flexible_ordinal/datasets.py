@@ -418,7 +418,7 @@ def stratified_split(
     total = float(sum(fractions))
     shares = [f / total for f in fractions]
     rng = np.random.default_rng(seed)
-    buckets = [[] for _ in shares]
+    buckets: list[list[np.ndarray]] = [[] for _ in shares]
     y = np.asarray(y)
     for label in classes:
         rows = np.flatnonzero(y == label)

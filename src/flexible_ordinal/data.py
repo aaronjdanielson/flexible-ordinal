@@ -22,18 +22,71 @@ def features(X: ArrayLike, n_features: int | None = None, name: str = "X") -> to
     """
     if isinstance(X, torch.Tensor):
         X = X.detach().cpu().numpy()
-    array = np.asarray(X)
-    if array.ndim != 2 or 0 in array.shape:
-        raise ValueError(
-            f"{name} must be a nonempty matrix of shape (rows, features); got shape {array.shape}."
+    if hasattr(X, "toarray"):  # a SciPy sparse matrix or array
+        raise TypeError(
+            f"{name} is sparse, and sparse input is not supported; "
+            f"convert it with {name}.toarray() if it fits in memory."
         )
+    array = np.asarray(X)
+    if array.ndim != 2:
+        hint = (
+            " Reshape your data with X.reshape(-1, 1) for one feature or X.reshape(1, -1) "
+            "for one row."
+            if array.ndim == 1
+            else ""
+        )
+        raise ValueError(
+            f"{name} must be a matrix of shape (rows, features); got shape {array.shape}.{hint}"
+        )
+    for axis, what in enumerate(("sample", "feature")):
+        if array.shape[axis] == 0:
+            raise ValueError(
+                f"{name} has 0 {what}(s) (shape={array.shape}) while a minimum of 1 is required."
+            )
+    if array.dtype.kind == "c":
+        raise ValueError(f"{name} contains complex numbers. Complex data not supported.")
+    if array.dtype.kind == "O":  # numbers stored as objects convert; text does not
+        try:
+            array = array.astype(np.float64)
+        except ValueError:
+            pass  # text, reported below as a categorical predictor
+        except TypeError as error:
+            raise TypeError(
+                f"{name} contains values that are neither numbers nor text ({error})."
+            ) from error
     if array.dtype.kind not in "biuf":
         raise ValueError(f"Encode categorical predictors in {name} as numeric columns first.")
     tensor = torch.tensor(array, dtype=torch.float64)
     if not torch.isfinite(tensor).all():
-        raise ValueError(f"{name} must contain finite values; handle missing predictors first.")
+        raise ValueError(
+            f"{name} must contain finite values, without NaN or inf; "
+            "handle missing predictors first."
+        )
     if n_features is not None and tensor.shape[1] != n_features:
         raise ValueError(f"Expected {n_features} features in {name}, got {tensor.shape[1]}.")
+    return tensor
+
+
+def weights(sample_weight: ArrayLike, n_rows: int, name: str = "sample_weight") -> torch.Tensor:
+    """Validate one finite, nonnegative weight per row, with a positive total.
+
+    Weights are relative: multiplying them all by a constant changes nothing.
+    """
+    if isinstance(sample_weight, torch.Tensor):
+        sample_weight = sample_weight.detach().cpu().numpy()
+    array = np.asarray(sample_weight)
+    if array.ndim != 1 or len(array) != n_rows:
+        raise ValueError(
+            f"{name} must be a vector with one weight per row; "
+            f"got shape {array.shape} for {n_rows} rows."
+        )
+    if array.dtype.kind not in "biuf":
+        raise ValueError(f"{name} must be numeric.")
+    tensor = torch.tensor(array, dtype=torch.float64)
+    if not torch.isfinite(tensor).all() or (tensor < 0).any():
+        raise ValueError(f"{name} must be finite and nonnegative.")
+    if not tensor.sum() > 0:
+        raise ValueError(f"{name} must not be all zero; it needs a positive total.")
     return tensor
 
 
