@@ -73,3 +73,19 @@ def test_fractional_sizes_are_rejected():
 
     with pytest.raises(TypeError, match="must be integers"):
         OrdinalModel(3, 4, hidden_dims=(8.5,))
+
+
+def test_save_refuses_a_model_it_could_not_rebuild(tmp_path):
+    """A replaced feature network would otherwise reload as the built-in one."""
+    from torch import nn
+
+    rng = np.random.default_rng(3)
+    X = rng.normal(size=(60, 3))
+    y = rng.integers(0, 3, size=60)
+    predictor = fit(X, y, X, y, classes=(0, 1, 2), hidden_dims=(4,), epochs=2).predictor
+    save(predictor, tmp_path / "standard.pt")  # the built-in architecture saves
+    # Same weight shapes, different activation: load would silently restore SiLU.
+    predictor.model.feature_net = nn.Sequential(nn.Linear(3, 4), nn.ReLU())
+    with pytest.raises(ValueError, match="would reload as a different network"):
+        save(predictor, tmp_path / "custom.pt")
+    assert not (tmp_path / "custom.pt").exists()

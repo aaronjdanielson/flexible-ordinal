@@ -359,6 +359,9 @@ def test_reversed_views_are_accepted(data, fitted):
     calibration(log_p[:, ::-1], y, classes=CLASSES[::-1])
 
 
+# scikit-learn's log loss also checks that rows sum to one with float64 tolerance;
+# probabilities computed in float32 differ from one in the last bits.
+@pytest.mark.filterwarnings("ignore:The y_(prob|pred) values do not sum to one")
 def test_ordinal_scorer_pairs_columns_with_the_category_order(data, fitted):
     metrics = pytest.importorskip("sklearn.metrics")
     X, y, _ = data

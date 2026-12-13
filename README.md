@@ -116,6 +116,13 @@ search = GridSearchCV(pipeline, grid, cv=5).fit(X_train, y_train)
 print(search.best_params_)
 ```
 
+Probability columns follow the category order, `classes_`, while
+scikit-learn's own probability scorers, such as `scoring="neg_log_loss"`,
+assume sorted labels. With string labels like these, which are not in
+alphabetical order, those scorers silently mismatch columns and categories.
+Leave `scoring` unset, or use `ordinal_scorer("nll")` or `ordinal_scorer("rps")`,
+which read `classes_`.
+
 `fit()` is the lower-level function underneath, for an explicit validation split:
 
 ```python
@@ -134,8 +141,8 @@ probabilities = load("artifacts/ordinal.pt").predict_proba(X[test])
 The
 [user guide](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/user-guide.md)
 covers input requirements, every training argument, choosing a head, sample
-weights, optimizers, checkpoint selection, prediction, and reading the
-coefficients of a linear model.
+weights, optimizers, checkpoint selection, prediction, reading the
+coefficients of a linear model, and custom encoders.
 
 ## Heads and losses at a glance
 
@@ -148,7 +155,7 @@ Choose the probability model with `head=` and the training objective with `loss=
 | `continuation` | Sequence of conditional continuation probabilities | Category probabilities follow a sequential factorization | CORN ([Shi, Cao and Raschka, 2023](https://arxiv.org/abs/2111.08851)) |
 | `adjacent` | Adjacent-category logits with a shared nonlinear score | All adjacent-category log odds share the same covariate effect | Adjacent-category logit model ([Agresti, 2010](https://doi.org/10.1002/9780470594001)) |
 | `log_concave` | Category log probabilities concave in the rank, with input-dependent shape | Every conditional distribution is unimodal | ORD-ACL ([Yamasaki, 2022](https://openreview.net/forum?id=1l0sClLiPc)), with softplus in place of exp; contains the binomial and Poisson heads of [Beckham and Pal (2017)](https://arxiv.org/abs/1705.05278) |
-| `s_concave` | The log-concave head with one learned tail index γ < 0: weights (1 + γw<sub>k</sub>)<sup>1/γ</sup> for a concave w | Every conditional distribution is unimodal; tails may be heavier than log-concave | Discrete s-concavity ([Han and Wellner, 2016](https://doi.org/10.1214/15-AOS1408)) as an ordinal likelihood; nests `log_concave` as γ → 0 |
+| `s_concave` | The log-concave head with one learned shape parameter γ < 0: weights (1 + γw<sub>k</sub>)<sup>1/γ</sup> for a concave w | Every conditional distribution is unimodal; tails may be heavier than log-concave | Discrete s-concavity ([Han and Wellner, 2016](https://doi.org/10.1214/15-AOS1408)) as an ordinal likelihood; nests `log_concave` as γ → 0 |
 | `softmax` | Multiclass logits normalized by softmax | No explicit ordering constraint | Multiclass control |
 
 | `loss=` | Per-observation objective |
@@ -244,7 +251,9 @@ category-order controls, and the gradient-boosting baselines are covered in
   ([PDF](https://github.com/aaronjdanielson/flexible-ordinal/releases/latest/download/ordinal_methods.pdf),
   [LaTeX](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/ordinal_methods.tex))
 - Results report: experimental protocol, benchmark measurements, and limits on
-  their interpretation
+  their interpretation. Historical: it covers proportional odds, cumulative,
+  continuation, and softmax, and predates the adjacent, log-concave, and
+  s-concave heads
   ([PDF](https://github.com/aaronjdanielson/flexible-ordinal/releases/latest/download/ordinal_results.pdf),
   [LaTeX](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/ordinal_results.tex))
 
@@ -254,6 +263,11 @@ category-order controls, and the gradient-boosting baselines are covered in
   the [changelog](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/CHANGELOG.md).
 - **CPU training.** The high-level training API runs on CPU, and predictions are
   returned as NumPy arrays.
+- **Built-in network.** `fit()` and `OrdinalClassifier` train an MLP on tabular
+  features. Every head and loss is also a plain PyTorch component, so a custom
+  encoder (a CNN, a recurrent network, a pretrained model) can feed any head in
+  your own training loop; see
+  [Custom training loops and encoders](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/user-guide.md#custom-training-loops-and-encoders).
 - **Point estimation.** Parameters are estimated by optimization. `sample()` draws
   outcomes at the fitted parameters; Bayesian posterior sampling and
   multiple-imputation inference are outside the current implementation.

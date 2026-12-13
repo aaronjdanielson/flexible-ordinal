@@ -77,6 +77,10 @@ flexible_ordinal = ["py.typed"]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
+# Many tests train for a few epochs on purpose; the estimator's warning that the
+# epoch limit ended training is expected there. Tests of the warning record it
+# explicitly, which these filters do not affect.
+filterwarnings = ["ignore:Training of .* reached the epoch limit"]
 xfail_strict = true
 
 [tool.mypy]

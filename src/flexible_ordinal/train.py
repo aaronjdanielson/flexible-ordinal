@@ -436,7 +436,7 @@ def _parameter_groups(model: OrdinalModel, weight_decay: float) -> list[dict[str
     the input: the proportional-odds cutpoint gaps, the adjacent-category
     intercepts, and the s-concave shape parameter. Decaying them would shrink
     the fitted distribution toward evenly spaced cutpoints, equal adjacent odds,
-    or a particular tail index: a prior on the outcome distribution rather than
+    or a particular value of the shape parameter: a prior on the outcome distribution rather than
     a penalty on network complexity. Heads without such parameters contribute
     an empty undecayed group.
     """

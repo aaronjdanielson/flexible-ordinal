@@ -84,8 +84,14 @@ For each fit it writes the realized row indices, test log probabilities (in the
 original category order), the epoch history, calibration bins, a run record with
 library versions, and, for neural heads, the model checkpoint. It also writes
 `records.json` and an aggregated `summary.csv`. Failed fits are recorded rather
-than dropped. Check runner-specific artifacts and options against the version of
-the runner being used.
+than dropped: `summary.csv` counts them in `n_failed`, and sets
+`incomplete_pairs` on every row of a dataset, fraction, and order kind in which
+some configuration lacks a result that another has, so those rows are not a
+paired comparison. After writing everything, the runner exits with status 1 if
+any fit failed. For boosting, `best_epoch` and `epochs_run` hold the selected
+and the largest evaluated ensemble size, and `budget_limited` means the search
+reached `max_iter` without a patience stop. Check runner-specific artifacts and
+options against the version of the runner being used.
 
 ## Category-order controls
 
@@ -142,9 +148,14 @@ print(evaluate(gbm, data.X[test], data.y[test]), gbm.diagnostics)
 They return a `GBMPredictor`. `predict_log_proba(X)` and `predict_proba(X)`
 evaluate new rows with the fitted estimators. When `X_test` was passed at fit
 time, calling `predict_log_proba()` with no argument returns the stored
-predictions for those rows, and `diagnostics` describes them. `best_iterations`
-and `history` record the selected ensemble size and validation losses. The
-neural `save`/`load` API does not serialize GBM predictors.
+predictions for those rows, and `diagnostics` describes them.
+`best_iterations` is the selected ensemble size, `stages_run` the largest size
+the validation search evaluated, `stop_reason` whether patience (`"patience"`)
+or the cap (`"max_iter"`) ended the search, and `history` the validation
+losses. For Frank–Hall, `thresholds` gives these per threshold; the overall
+sizes are the largest over thresholds, and `stop_reason` is `"max_iter"` if any
+threshold reached the cap. The neural `save`/`load` API does not serialize GBM
+predictors.
 
 Frank–Hall caveats:
 

@@ -32,6 +32,36 @@ First release on PyPI.
   25 were previously rounded.
 - Two tests failed in a fresh checkout because their subprocesses could not
   import the uninstalled package.
+- `stratified_split` silently dropped the rows of a label missing from
+  `classes`, and put rows in several splits when `classes` repeated a label. It
+  now rejects both, along with non-finite fractions and a non-vector `y`, and
+  returns every row exactly once.
+- A model built with NumPy architecture arguments, such as
+  `hidden_dims=np.array([8, 4])` or `head=np.str_("softmax")`, saved a
+  checkpoint that could not be loaded. Sizes and names are now stored as plain
+  Python values, and fractional sizes are rejected.
+- `save` wrote a checkpoint for a model whose feature network had been
+  replaced, and `load` rebuilt the built-in network in its place, changing the
+  predictions. `save` now refuses any model it could not rebuild.
+- NumPy views with negative strides, such as `X[::-1]` or reversed probability
+  columns, raised an error in fitting, prediction, `score_predictions`, and
+  `calibration`.
+- `cumulative_bce` returned NaN when a category had exactly zero probability on
+  the side of a boundary not observed. `rps` now computes the squared error
+  above the observed category from the survival probability, which keeps its
+  precision when the cumulative probability rounds to one.
+- `benchmarks/compare.py` recorded the selected boosting ensemble size as both
+  `best_epoch` and `epochs_run`, and flagged a boosting run as budget-limited
+  only when the selected size equalled the cap. `epochs_run` is now the largest
+  size evaluated, records carry a `stop_reason` (per threshold for Frank–Hall),
+  and `budget_limited` means the search reached the cap. GBM predictions are
+  unchanged.
+- Documentation: the adjacent-category log probabilities are affine in the
+  score only as log ratios, `log(p_k / p_1)`, and the anchoring shift subtracts
+  from the intercepts; the log-concave head's comparison with softmax is a
+  predictive comparison under a stronger restriction than unimodality; the
+  s-concave shape parameter is a learned deformation, not an identified tail
+  index; and the calibration summaries have no generic small-sample floor.
 
 ### Added
 
@@ -42,14 +72,25 @@ First release on PyPI.
   `get_params`/`set_params`, `clone`, `Pipeline`, `GridSearchCV`, and
   cross-validation, and passes scikit-learn's estimator checks except two
   documented ones, without depending on scikit-learn. Integer labels and ordered
-  pandas Categoricals need no `classes=`.
+  pandas Categoricals need no `classes=`. `head_results_` records every
+  candidate head's validation NLL, best epoch, epochs run, and stop reason, and
+  `fit` issues a `ConvergenceWarning` when the epoch limit, rather than early
+  stopping, ended any candidate's training.
+- `ordinal_scorer`: scikit-learn scorers for the `evaluate` metrics that read
+  probability columns in the category order. scikit-learn's own probability
+  scorers, such as `"neg_log_loss"`, assume sorted labels and misread string
+  labels that are not in alphabetical order.
+- `evaluate` accepts a fitted `OrdinalClassifier`, or a Pipeline ending in one.
 - `select_head` and `HeadSelection`: fit several heads on the same split and
   keep the one with the lowest validation NLL. `OrdinalClassifier(head="auto")`
   or a list of heads does the same.
 - Sample weights: `sample_weight` and `sample_weight_valid` in `fit`,
   `sample_weight` in `OrdinalClassifier.fit` and `score`, and an optional
-  `sample_weight` argument in every loss in `LOSSES`. Unweighted fits are
-  unchanged.
+  `sample_weight` argument in every loss in `LOSSES`. Training minimizes the
+  weighted mean loss over the training rows: each minibatch's loss is scaled by
+  the training rows' mean weight, not normalized by the batch's own total,
+  which would give every batch equal influence and cancel the weights in
+  one-row batches. Unweighted fits are unchanged.
 - `optimizer` and `optimizer_options` in `fit` and `OrdinalClassifier`: Adam
   (still the default), AdamW, SGD, RMSprop by name (see `OPTIMIZERS`), or any
   `torch.optim.Optimizer` class.
@@ -58,16 +99,19 @@ First release on PyPI.
 - `Predictor.predict_expected`: the expected value of numeric category scores.
 - `batch_size` in every `Predictor` prediction method, not only
   `predict_log_proba`.
-- User-guide sections on the estimator, choosing a head, sample weights,
-  optimizers, and reading the coefficients of a linear proportional-odds model.
+- User-guide sections on the estimator, scikit-learn pipelines and scoring,
+  choosing a head, sample weights, optimizers, reading the coefficients of a
+  linear proportional-odds model, and attaching a head to a custom PyTorch
+  encoder. The guide's and README's examples run in CI.
+- `GBMPredictor.stages_run`, `stop_reason`, and, for Frank–Hall, `thresholds`.
 - `adjacent` head: adjacent-category logits with one shared score (proportional
   adjacent odds), the third classical ordinal family beside the cumulative and
   continuation-ratio models.
 - `log_concave` head: every conditional category distribution is discrete
   log-concave, hence unimodal, with an input-dependent shape. It is Yamasaki's
   (2022) ORD-ACL model with softplus in place of exp. It contains the binomial
-  family (with decrements that do not depend on the input) and is closed under
-  reversing the category order.
+  family (with decrements that do not depend on the input), and its family of
+  distributions is closed under reversing the category order.
 - `s_concave` head: the log-concave head with one learned global shape
   parameter `head.shape` < 0. Category weights are the Tsallis q-exponential
   (1 + s w)^(1/s) of a concave sequence, so every distribution is discrete
@@ -98,6 +142,11 @@ First release on PyPI.
   with a non-matrix, empty, complex, sparse, text, or non-finite `X`; sparse
   input raises `TypeError`.
 - `Predictor.predict` rejects an unknown `rule` before computing predictions.
+- The comparison runner exits with status 1 if any fit failed. `summary.csv`
+  gains `n_failed` and `incomplete_pairs`, and a configuration whose every fit
+  failed keeps a row.
+- CI runs the sdist's tests against the installed wheel rather than the
+  unpacked source tree.
 - With `download=False`, a cached dataset that fails its checksum is kept for
   inspection and reported as such, rather than deleted and reported as missing.
 - `calibration` rejects a non-positive or non-integer `n_bins`.

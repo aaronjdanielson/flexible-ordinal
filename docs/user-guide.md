@@ -7,7 +7,9 @@ head, reading the training history, predicting, and saving models. For the
 probability models themselves, see [Models and training objectives](models.md).
 
 - [Two interfaces](#two-interfaces)
+- [Example data](#example-data)
 - [The estimator](#the-estimator)
+- [scikit-learn pipelines and model selection](#scikit-learn-pipelines-and-model-selection)
 - [Input requirements and preprocessing](#input-requirements-and-preprocessing)
 - [Fitting with explicit validation rows](#fitting-with-explicit-validation-rows)
 - [Choosing a head](#choosing-a-head)
@@ -18,7 +20,7 @@ probability models themselves, see [Models and training objectives](models.md).
 - [Linear models and statistical inference](#linear-models-and-statistical-inference)
 - [Saving and loading](#saving-and-loading)
 - [Reproducibility](#reproducibility)
-- [Custom training loops](#custom-training-loops)
+- [Custom training loops and encoders](#custom-training-loops-and-encoders)
 
 ## Two interfaces
 
@@ -34,12 +36,34 @@ these when you control the split yourself, as the benchmark scripts do.
 
 Both interfaces fit the same models with the same training settings.
 
+## Example data
+
+The examples in this guide run in order, as written, on these simulated rows.
+The labels are strings, so every fit receives their order through `classes`.
+
+```python
+import numpy as np
+from flexible_ordinal.datasets import stratified_split
+
+rng = np.random.default_rng(0)
+X = rng.normal(size=(1000, 4))
+latent = X[:, 0] - 0.7 * X[:, 1] + 0.4 * X[:, 2] * X[:, 3] + rng.logistic(size=1000)
+classes = ["poor", "fair", "good", "excellent"]  # lowest to highest
+y = np.asarray(classes)[np.digitize(latent, [-1.0, 0.0, 1.0])]
+
+train, valid, test = stratified_split(y, classes, seed=0)  # 60/20/20 by category
+X_train, y_train = X[train], y[train]
+X_valid, y_valid = X[valid], y[valid]
+X_test, y_test = X[test], y[test]
+w_train = rng.uniform(0.5, 2.0, size=len(train))  # example row weights
+w_valid = rng.uniform(0.5, 2.0, size=len(valid))
+```
+
 ## The estimator
 
 ```python
 from flexible_ordinal import OrdinalClassifier
 
-classes = ["poor", "fair", "good", "excellent"]  # lowest to highest
 model = OrdinalClassifier(
     classes=classes,
     head="proportional_odds",
@@ -75,20 +99,38 @@ then trains the model. After fitting, the estimator has these attributes:
 | `classes_` | Category labels from lowest to highest |
 | `n_features_in_`, `feature_names_in_` | Number of features, and column names when `X` was a DataFrame |
 | `head_`, `head_scores_` | The fitted head, and each candidate head's validation NLL |
-| `predictor_` | The fitted `Predictor`, for `save`, `evaluate`, and `calibration` |
+| `head_results_` | Each candidate head's `valid_nll`, `best_epoch`, `epochs_run`, and `stop_reason`, including heads not selected |
+| `predictor_` | The fitted `Predictor`, for `save` and `calibration` |
 | `history_`, `best_epoch_`, `n_iter_`, `stop_reason_` | Training record of the fitted head; see [below](#training-history-checkpoint-selection-and-progress-output) |
 
 `score(X, y, sample_weight=None)` returns the mean log-likelihood per row, the
-negative of the NLL that `evaluate` reports. Higher is better, as scikit-learn's
-model-selection tools expect, so `GridSearchCV` and `cross_val_score` rank
-models by log-likelihood unless you pass another `scoring`.
+negative of the NLL that `evaluate` reports. `evaluate(model, X_test, y_test)`
+accepts the fitted estimator directly.
+
+## scikit-learn pipelines and model selection
+
+scikit-learn is not a dependency of the package; install it to use these
+tools. When it is installed, it recognizes `OrdinalClassifier` as a
+classifier, so cross-validation stratifies the folds by category. This example
+has its own small table with a missing value and a text column:
 
 ```python
+import pandas as pd
 from sklearn.compose import make_column_transformer
 from sklearn.impute import SimpleImputer
 from sklearn.model_selection import GridSearchCV
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder
+
+rng = np.random.default_rng(1)
+people = pd.DataFrame({
+    "age": rng.normal(45, 12, size=500),
+    "income": rng.lognormal(10, 0.5, size=500),
+    "region": rng.choice(["north", "south", "east", "west"], size=500),
+})
+utility = 0.05 * (people["age"] - 45) + (people["region"] == "north") + rng.logistic(size=500)
+rating = np.asarray(classes)[np.digitize(utility, [-1.0, 0.0, 1.0])]
+people.loc[rng.random(500) < 0.1, "income"] = np.nan  # missing values
 
 preprocess = make_column_transformer(
     (SimpleImputer(), ["age", "income"]),
@@ -96,17 +138,47 @@ preprocess = make_column_transformer(
 )
 pipeline = make_pipeline(preprocess, OrdinalClassifier(classes=classes))
 grid = {
-    "ordinalclassifier__head": ["proportional_odds", "adjacent", "log_concave"],
-    "ordinalclassifier__learning_rate": [1e-3, 1e-2],
+    "ordinalclassifier__head": ["proportional_odds", "adjacent"],
+    "ordinalclassifier__weight_decay": [1e-4, 1e-2],
 }
-search = GridSearchCV(pipeline, grid, cv=5).fit(X_train, y_train)
+search = GridSearchCV(pipeline, grid, cv=3).fit(people, rating)
+print(search.best_params_)
 ```
 
-The encoder is told to return a dense array because the estimator does not
-accept sparse input. scikit-learn is not a dependency of the package; install
-it to use these tools.
-When it is installed, it recognizes `OrdinalClassifier` as a classifier, so
-cross-validation stratifies the folds by category.
+The encoder returns a dense array because the estimator does not accept sparse
+input. Without a `scoring` argument, `GridSearchCV` and `cross_val_score` rank
+models by the estimator's `score`, the mean log-likelihood.
+
+**Probability scorers and label order.** The estimator's probability columns
+follow `classes_`, the category order. scikit-learn's own probability scorers,
+such as `scoring="neg_log_loss"` or `"neg_brier_score"`, assume instead that
+the columns follow the sorted labels. For string labels whose order is not
+alphabetical, as here, they pair probabilities with the wrong categories and
+return wrong scores without any error. Integer labels sort in their ordinal
+order, so the two conventions agree for them. Leave `scoring` unset, or use
+`ordinal_scorer`, which reads `classes_`, for example to track several metrics:
+
+```python
+from flexible_ordinal import ordinal_scorer
+
+scoring = {"log_likelihood": ordinal_scorer("nll"), "rps": ordinal_scorer("rps")}
+search = GridSearchCV(pipeline, grid, cv=3, scoring=scoring, refit="log_likelihood")
+search.fit(people, rating)
+print(search.cv_results_["mean_test_rps"])  # negated RPS: higher is better
+```
+
+`ordinal_scorer` accepts the metrics of `evaluate` (`"nll"`, `"rps"`,
+`"accuracy"`, `"rank_mae"`) and negates the losses, following scikit-learn's
+convention that higher scores are better. `cross_val_predict(...,
+method="predict_proba")` re-encodes string labels as integers before fitting,
+so with string labels it fails; encode them as integer ranks for that tool.
+
+**Preprocessing and the held-out share.** A pipeline fits its preprocessing on
+all the rows passed to `fit`, including the share the estimator then holds out
+to choose the epoch, so the imputer has seen those held-out rows. Each
+cross-validation fold's test rows stay separate. For strict separation, split
+first, fit the preprocessing on the training rows only, and pass the
+transformed validation rows to the estimator as `X_val` and `y_val`.
 
 ## Input requirements and preprocessing
 
@@ -123,8 +195,8 @@ cross-validation stratifies the folds by category.
   data may contain a subset of the declared categories.
 - Missing values and categorical predictors need preprocessing. Fit imputation
   and encoding on training rows, then apply them to validation, test, and future
-  rows. A scikit-learn `Pipeline`, as above, does this automatically, including
-  within each cross-validation fold.
+  rows. A scikit-learn `Pipeline`, as above, does this within each
+  cross-validation fold.
 - Features are standardized with means and population standard deviations
   learned from the training rows only. Constant columns receive scale one. Set
   `standardize=False` if an external pipeline already scales the inputs; do not
@@ -136,7 +208,8 @@ cross-validation stratifies the folds by category.
 For grouped or temporal observations, construct suitable partitions before
 fitting, and pass them to `fit()` or as `X_val` and `y_val`. The estimator's
 held-out share and the provided [`stratified_split`](datasets.md#splitting) are
-intended for ungrouped observations.
+intended for ungrouped observations. `stratified_split` returns every row in
+exactly one split, and rejects class lists that would drop or repeat rows.
 
 ## Fitting with explicit validation rows
 
@@ -145,7 +218,7 @@ from flexible_ordinal import fit
 
 result = fit(
     X_train, y_train, X_valid, y_valid,
-    classes=("poor", "fair", "good", "excellent"),
+    classes=classes,
     head="proportional_odds",
     loss="nll",
     hidden_dims=(32, 32),
@@ -156,6 +229,7 @@ result = fit(
     optimizer="adam",
     seed=42,
 )
+print(result.best_epoch, result.epochs_run, result.stop_reason)
 ```
 
 | Argument | Default | Meaning |
@@ -193,9 +267,11 @@ Test rows must be kept outside this call. Training runs on CPU.
 | `epochs_run` | Number of epochs executed, equal to `len(history)` |
 | `head`, `loss` | The head and loss used |
 
-The epoch budgets in the examples are for illustration. Select budgets and
-stopping rules using training and validation information for a substantive
-comparison.
+The default budget of 200 epochs with a patience of 20 suits quick fits, not
+careful comparisons: some heads, proportional odds in particular, can need
+thousands of epochs to converge at the default learning rate. Check
+`stop_reason` (the estimator warns when the cap ended training), and raise
+`epochs` and `patience` until training ends by early stopping.
 
 ## Choosing a head
 
@@ -204,9 +280,14 @@ The heads make different structural assumptions, described in
 choose, fit several and keep the one with the lowest validation NLL:
 
 ```python
-model = OrdinalClassifier(head="auto").fit(X_train, y_train)  # every head
-model = OrdinalClassifier(head=["proportional_odds", "log_concave"]).fit(X_train, y_train)
+model = OrdinalClassifier(classes=classes, head="auto",  # every head
+                          epochs=1000, patience=100).fit(X_train, y_train)
 print(model.head_, model.head_scores_)
+for head, status in model.head_results_.items():
+    print(head, status["stop_reason"], status["best_epoch"], status["epochs_run"])
+
+model = OrdinalClassifier(classes=classes, head=["proportional_odds", "log_concave"],
+                          epochs=1000, patience=100).fit(X_train, y_train)
 ```
 
 With explicit validation rows, `select_head()` does the same:
@@ -217,7 +298,7 @@ from flexible_ordinal import select_head
 selection = select_head(X_train, y_train, X_valid, y_valid, classes=classes,
                         heads=["proportional_odds", "adjacent", "log_concave"],
                         epochs=1000, patience=100)
-print(selection.head, selection.scores)     # the winner, and every validation NLL
+print(selection.head, selection.scores)  # the winner, and every validation NLL
 predictor = selection.predictor
 ```
 
@@ -226,9 +307,18 @@ comparison isolates the probability model. `"auto"` and the default of
 `select_head()` include the unordered `softmax` control, which shows whether
 the ordinal structure helps at all. Ties go to the head listed first.
 
+The comparison is only as fair as each candidate's training. A head whose
+training ended at the epoch cap was still improving, and may lose to a head
+that converged faster rather than to a better model. When that happens the
+estimator issues a `ConvergenceWarning` naming the heads, and `head_results_`
+(or `selection.results` for `select_head`) records each candidate's stop
+reason. The warning derives from scikit-learn's `ConvergenceWarning` when
+scikit-learn is installed, so the usual warning filters apply.
+
 The validation rows both stop each fit and choose among the heads, so the
-winning validation NLL is slightly optimistic. Score the selected model on test
-rows that took no part in either decision.
+winning validation NLL is slightly optimistic, and with few validation rows the
+choice itself is noisy. Score the selected model on test rows that took no part
+in either decision.
 
 ## Sample weights
 
@@ -241,20 +331,28 @@ result = fit(X_train, y_train, X_valid, y_valid, classes=classes,
              sample_weight=w_train, sample_weight_valid=w_valid)
 ```
 
-Within each minibatch the training objective becomes the weighted mean
-`sum(w * loss) / sum(w)`, so only relative weights matter. Validation weights,
-when given, weight the validation NLL that chooses the epoch and the head. The
-estimator splits `sample_weight` along with the rows it holds out, so the held-out
-rows keep their weights.
+Training minimizes the weighted mean loss over the training rows,
+$\sum_i w_i \ell_i / \sum_i w_i$, so only relative weights matter. Each
+minibatch $B$ contributes $\sum_{i \in B} w_i \ell_i / (|B|\,\bar w)$, where
+$\bar w$ is the mean weight over all training rows. On average over the random
+minibatches, this equals the weighted mean loss, so each row's influence is
+proportional to its weight however the rows fall into batches. Validation
+weights, when given, weight the validation NLL that chooses the epoch and the
+head. The estimator splits `sample_weight` along with the rows it holds out, so
+the held-out rows keep their weights.
 
 Some details:
 
 - Every category needs a positive total weight in the training rows.
-- Minibatches whose rows all have zero weight are skipped.
+- A minibatch whose rows all have zero weight is skipped: no optimizer step is
+  taken, so weight decay and optimizer momentum do not advance for it.
 - Feature standardization stays unweighted.
 - Integer weights act like repeated rows in the loss, but a weighted fit is not
   bit-identical to a fit on repeated rows, because the minibatches and the
   held-out split differ.
+- `evaluate`, `score_predictions`, and `calibration` count every row equally.
+  For a weighted test log-likelihood, use
+  `OrdinalClassifier.score(X, y, sample_weight=w)`.
 
 ## Training history, checkpoint selection, and progress output
 
@@ -293,10 +391,15 @@ The default optimizer is Adam. `optimizer` selects another by name, from
 a function that builds one:
 
 ```python
-fit(..., optimizer="adamw", weight_decay=1e-2)
-fit(..., optimizer="sgd", learning_rate=0.05, optimizer_options={"momentum": 0.9, "nesterov": True})
-fit(..., optimizer=torch.optim.NAdam, optimizer_options={"momentum_decay": 4e-3})
-OrdinalClassifier(optimizer="rmsprop", learning_rate=1e-3)
+import torch
+
+data = (X_train, y_train, X_valid, y_valid)
+fit(*data, classes=classes, optimizer="adamw", weight_decay=1e-2)
+fit(*data, classes=classes, optimizer="sgd", learning_rate=0.05,
+    optimizer_options={"momentum": 0.9, "nesterov": True})
+fit(*data, classes=classes, optimizer=torch.optim.NAdam,
+    optimizer_options={"momentum_decay": 4e-3})
+model = OrdinalClassifier(classes=classes, optimizer="rmsprop").fit(X_train, y_train)
 ```
 
 The optimizer is built as
@@ -313,9 +416,10 @@ Weight decay applies to the network parameters, excluding a head's
 input-independent parameters: the proportional-odds cutpoint gaps, the
 adjacent-category intercepts, and the s-concave shape parameter. Decaying those
 would shrink the fitted distribution toward evenly spaced cutpoints, equal
-adjacent odds, or a particular tail index. The cumulative head's gap-generating
-network weights are penalized. Equal numerical weight decay therefore need not
-induce equivalent regularization across heads or loss scales.
+adjacent odds, or a particular value of the shape parameter. The cumulative
+head's gap-generating network weights are penalized. Equal numerical weight
+decay therefore need not induce equivalent regularization across heads or loss
+scales.
 
 ## Prediction
 
@@ -333,6 +437,12 @@ predictions are returned as NumPy arrays.
 | `predict(X, rule="median")` | Labels chosen to minimize conditional absolute rank loss |
 | `predict_expected(X, scores=None)` | Expected numeric score $\sum_k p_k(x)\,s_k$, shape `(n,)` |
 | `sample(X, n_draws=10, seed=7)` | Conditional outcome draws, shape `(n, 10)` |
+
+```python
+predictor = result.predictor
+print(predictor.predict(X_test[:3]), predictor.predict(X_test[:3], rule="median"))
+print(predictor.predict_expected(X_test[:3], scores=[1, 2, 3, 4]))  # on a 1-4 scale
+```
 
 `predict_expected` is the one method that gives the categories numeric values:
 integer labels are used as they are, and string labels need `scores`, one
@@ -358,9 +468,8 @@ $P(Y \le k \mid x) = \sigma(t_k - x^\top\beta)$. The network stores its weights
 on the standardized features, so convert them to the scale of the raw inputs:
 
 ```python
-import torch
-
-model = OrdinalClassifier(hidden_dims=(), weight_decay=0.0).fit(X_train, y_train)
+model = OrdinalClassifier(classes=classes, hidden_dims=(), weight_decay=0.0,
+                          epochs=2000, patience=200).fit(X_train, y_train)
 net = model.predictor_.model
 with torch.no_grad():
     w = net.head.score.weight.double().ravel()  # per standardized feature
@@ -368,6 +477,7 @@ with torch.no_grad():
     mean, scale = net.feature_mean.double(), net.feature_scale.double()
     coef = w / scale                            # beta, per unit of each raw feature
     thresholds = net.cutpoints - b + (coef * mean).sum()  # t_1 < ... < t_{K-1}
+print(coef.numpy().round(3), thresholds.numpy().round(3))
 ```
 
 A positive coefficient shifts the distribution toward higher categories:
@@ -377,14 +487,11 @@ $k$.
 
 These are point estimates, and they differ from a textbook maximum-likelihood
 fit in three ways. Set `weight_decay=0.0`, or the coefficients are shrunk
-toward zero. Early stopping ends training at the best validation epoch rather
-than at the optimum of the training likelihood, so a larger `patience` brings
-the estimates closer to it. And the estimator trains on the rows it does not
-hold out. In a check against statsmodels on 5,000 simulated rows, the
-coefficients agreed with its maximum-likelihood estimates to within 0.3
-standard errors. The package
-reports no standard errors, confidence intervals, or tests; for inference on a
-linear model, use a dedicated implementation such as
+toward zero. Early stopping ends training at the epoch with the best validation
+NLL, not at the maximum of the training likelihood. And the estimator trains
+only on the rows it does not hold out. The package reports no standard errors,
+confidence intervals, or tests; for inference on a linear model, use a
+dedicated implementation such as
 [`statsmodels.miscmodels.ordinal_model.OrderedModel`](https://www.statsmodels.org/stable/generated/statsmodels.miscmodels.ordinal_model.OrderedModel.html).
 
 ## Saving and loading
@@ -401,6 +508,11 @@ Save/load preserves the network architecture, head, weights, parameter dtype,
 feature scaling, and class order. Checkpoints support prediction; they do not
 store optimizer state for resuming training. Feature names and external
 preprocessing objects remain the caller's responsibility.
+
+A checkpoint stores the architecture as settings (`hidden_dims` and the head),
+and `load()` rebuilds the network from them. `save()` therefore refuses a model
+whose modules differ from what those settings build, such as one whose
+`feature_net` was replaced, because it would reload as a different network.
 
 `load()` reads checkpoints with PyTorch's weights-only loader and restores them on
 CPU. Checkpoints written by v0.1.0 (format 1) are migrated explicitly on load.
@@ -423,36 +535,61 @@ For a research comparison, record the realized splits, configuration,
 preprocessing, history, budget status, predictions, and software versions
 (`flexible_ordinal.__version__`, PyTorch, and NumPy).
 
-## Custom training loops
+## Custom training loops and encoders
 
-`OrdinalModel` is a standard `torch.nn.Module` whose `forward(X)` returns category
-log probabilities. In a custom training loop, categorical NLL is
-`torch.nn.functional.nll_loss(model(X), y_ranks)`, with integer targets indexed
-from zero in the `classes` order. The functions in `flexible_ordinal.LOSSES` take
-`(log_p, y_ranks, sample_weight=None)` arguments.
+`fit()` and `OrdinalClassifier` train the built-in network: standardization, a
+SiLU MLP of widths `hidden_dims`, and a head. For any other encoder, such as a
+CNN for images, a recurrent network for sequences, or a pretrained model, use a
+head directly in your own PyTorch model and training loop. `HEADS[name]` is the
+head's class. It takes features of shape `(batch, in_features)` and returns
+normalized category log probabilities of shape `(batch, n_classes)`, and every
+loss in `LOSSES` takes those log probabilities with integer targets indexed
+from zero in the `classes` order, plus optional row weights:
+`loss(log_p, y_ranks, sample_weight=None)`.
 
 ```python
-import numpy as np
-import torch
-from torch.nn import functional as F
+from torch import nn
 
+from flexible_ordinal import HEADS, LOSSES, score_predictions
+
+encoder = nn.Sequential(nn.Linear(4, 64), nn.ReLU(), nn.Dropout(0.1), nn.Linear(64, 16))
+network = nn.Sequential(encoder, HEADS["log_concave"](in_features=16, n_classes=4))
+
+inputs = torch.as_tensor(X_train, dtype=torch.float32)
+targets = torch.as_tensor([classes.index(label) for label in y_train])
+optimizer = torch.optim.Adam(network.parameters(), lr=1e-3)
+for _ in range(200):
+    optimizer.zero_grad()
+    LOSSES["nll"](network(inputs), targets).backward()
+    optimizer.step()
+
+network.eval()
+with torch.no_grad():
+    log_p = network(torch.as_tensor(X_test, dtype=torch.float32)).double().numpy()
+print(score_predictions(log_p, y_test, classes=classes))
+```
+
+With a custom model, the loop, early stopping, preprocessing (here the inputs
+are not standardized), and serialization are yours: `score_predictions` and
+`calibration` evaluate the log probabilities it produces, and
+`torch.save(network.state_dict(), path)` stores its weights. `Predictor`,
+`save()`, and `load()` apply only to `OrdinalModel`.
+
+`OrdinalModel` is the built-in network as a standard `torch.nn.Module`, for a
+custom training loop with the built-in architecture:
+
+```python
 from flexible_ordinal import OrdinalModel, Predictor
 
-rng = np.random.default_rng(0)
-X = torch.as_tensor(rng.normal(size=(200, 3)))
-y_ranks = torch.as_tensor(rng.integers(0, 4, size=200))
-classes = ("poor", "fair", "good", "excellent")
-
-model = OrdinalModel(n_features=3, n_classes=4, hidden_dims=(16,), head="continuation")
+model = OrdinalModel(n_features=4, n_classes=4, hidden_dims=(16,), head="continuation")
 optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
 for _ in range(50):
     optimizer.zero_grad()
-    loss = F.nll_loss(model(X), y_ranks)
-    loss.backward()
+    LOSSES["nll"](model(torch.as_tensor(X_train)), targets).backward()
     optimizer.step()
 
 predictor = Predictor(model, classes)
-print(predictor.predict_proba(X[:3].numpy()))
+print(predictor.predict_proba(X_test[:3]))
 ```
 
 A freshly constructed `OrdinalModel` applies identity scaling; `fit()` is what

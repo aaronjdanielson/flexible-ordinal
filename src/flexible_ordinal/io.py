@@ -34,10 +34,19 @@ def save(predictor: Predictor, path: str | os.PathLike[str]) -> None:
     The file holds the architecture, head, weights, parameter dtype, feature
     scaling and category order, so `load` can rebuild a working `Predictor`.
     Parent directories are created as needed.
+
+    Raises
+    ------
+    ValueError
+        The model is not the built-in architecture its settings describe, for
+        example because its feature network was replaced. `load` rebuilds the
+        network from those settings, so such a checkpoint would reload as a
+        different model.
     """
+    model = predictor.model
+    _check_rebuildable(model)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    model = predictor.model
     torch.save(
         {
             "format_version": FORMAT_VERSION,
@@ -53,6 +62,42 @@ def save(predictor: Predictor, path: str | os.PathLike[str]) -> None:
         },
         path,
     )
+
+
+def _check_rebuildable(model: OrdinalModel) -> None:
+    """Refuse a model that `load` could not rebuild from its recorded settings.
+
+    A checkpoint stores settings and weights, not code. A replaced feature
+    network or head, or an OrdinalModel subclass, would otherwise reload as the
+    built-in modules: matching weights could even load without error while the
+    predictions changed (ReLU replaced by SiLU, say).
+    """
+    with torch.random.fork_rng(devices=[]):  # leave the caller's RNG untouched
+        reference = OrdinalModel(
+            model.n_features,
+            model.n_classes,
+            model.hidden_dims,
+            head=model.head_name,
+            head_options=model.head_options,
+        )
+
+    def layout(module: torch.nn.Module) -> list[tuple[str, type, list[tuple[str, tuple]]]]:
+        """Each submodule's name and type, with the shapes of its own tensors."""
+        rows = []
+        for name, child in module.named_modules():
+            own = [*child.named_parameters(recurse=False), *child.named_buffers(recurse=False)]
+            shapes = sorted((key, tuple(value.shape)) for key, value in own)
+            rows.append((name, type(child), shapes))
+        return rows
+
+    if type(model) is not OrdinalModel or layout(model) != layout(reference):
+        raise ValueError(
+            "save() records the built-in architecture (hidden_dims and head) and load() "
+            "rebuilds it, but this model's modules differ from it, for example a replaced "
+            "feature_net, so the checkpoint would reload as a different network. Save a "
+            "custom model with torch.save(model.state_dict()) and rebuild it in code "
+            "before loading the weights."
+        )
 
 
 def _migrate_v1(checkpoint):
