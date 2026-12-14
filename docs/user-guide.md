@@ -19,6 +19,7 @@ probability models themselves, see [Models and training objectives](models.md).
 - [Training history, checkpoint selection, and progress output](#training-history-checkpoint-selection-and-progress-output)
 - [Optimizer and regularization](#optimizer-and-regularization)
 - [Prediction](#prediction)
+- [Bayesian heads and posterior prediction](#bayesian-heads-and-posterior-prediction)
 - [Linear models and statistical inference](#linear-models-and-statistical-inference)
 - [Saving and loading](#saving-and-loading)
 - [Reproducibility](#reproducibility)
@@ -104,6 +105,7 @@ then trains the model. After fitting, the estimator has these attributes:
 | `head_results_` | Each candidate head's `valid_nll`, `best_epoch`, `epochs_run`, and `stop_reason`, including heads not selected |
 | `predictor_` | The fitted `Predictor`, for `save` and `calibration` |
 | `encoder_` | The fitted feature network of the selected head, also available as `predictor_.model.feature_net` |
+| `posterior_` | The [conditional head posterior](#bayesian-heads-and-posterior-prediction), also available as `predictor_.posterior`, or `None` without a Laplace fit |
 | `history_`, `best_epoch_`, `n_iter_`, `stop_reason_` | Training record of the fitted head; see [below](#training-history-checkpoint-selection-and-progress-output) |
 
 `score(X, y, sample_weight=None)` returns the mean log-likelihood per row, the
@@ -381,6 +383,7 @@ print(result.best_epoch, result.epochs_run, result.stop_reason)
 | `classes` | required (keyword) | Labels from lowest to highest |
 | `head` | `"proportional_odds"` | Probability head; see [models](models.md#probability-heads) |
 | `loss` | `"nll"` | Training objective; see [models](models.md#training-objectives) |
+| `laplace` | `False` | Set `True` or pass a `LaplaceConfig` to fit a [Bayesian head](#bayesian-heads-and-posterior-prediction) after selection |
 | `head_options` | `None` | Reserved for head-specific options. No current head accepts any, so a non-empty dict raises `ValueError` |
 | `frequency_init` | `True` | Start the `proportional_odds` head at the training category frequencies; see [models](models.md#proportional-odds). Other heads ignore it |
 | `encoder` | `None` | A [PyTorch module or factory](#using-a-custom-pytorch-encoder) to replace the MLP |
@@ -610,8 +613,92 @@ violation raises `FloatingPointError` rather than being silently renormalized.
 
 `sample()` draws labels from each row's predicted distribution with the
 fitted parameters held fixed. Increasing `n_draws` simulates more outcomes
-under that one fit. The package does not estimate parameter uncertainty or
-provide Bayesian posterior sampling or multiple-imputation inference.
+under that one fit.
+
+## Bayesian heads and posterior prediction
+
+Use `laplace=True` with `OrdinalClassifier`, `fit()` or `select_head()` to
+include uncertainty in the head parameters. All seven heads support this
+option. The package first selects the epoch and head as usual. It then
+freezes preprocessing, embeddings, gates and the encoder in evaluation mode
+and fits the selected head's posterior on **training rows only**. Validation
+rows influence selection but contribute no likelihood terms to this fit.
+
+```python
+from flexible_ordinal import LaplaceConfig
+
+bayes = OrdinalClassifier(
+    classes=classes,
+    head="proportional_odds",
+    laplace=LaplaceConfig(prior_scale=1.0),
+    random_state=7,
+).fit(X_train, y_train, X_val=X_valid, y_val=y_valid)
+
+# Approximate 90% credible interval for P(excellent) for the first test row.
+prob = bayes.sample_posterior_proba(X_test[:1], n_draws=1000, seed=7)
+print(np.quantile(prob[0, :, -1], [0.05, 0.95]))
+
+# Approximate 90% predictive interval for the count of excellent ratings.
+labels = bayes.sample_posterior_predictive(X_test[:20], n_draws=1000, seed=7)
+print(np.quantile((labels == "excellent").sum(axis=0), [0.05, 0.95]))
+
+mean_prob = bayes.predict_posterior_proba(X_test[:20], n_draws=1000, seed=7)
+```
+
+The estimator and its `Predictor` both offer these methods. Each accepts
+`X`, `n_draws=1000`, `seed=None` and `batch_size=1024`. For $n$ rows, $D$
+draws and $K$ categories, probability columns follow the fitted class order.
+
+| Method | Shape | Interpretation |
+| --- | --- | --- |
+| `sample_posterior_proba` | `(n, D, K)` | Class probabilities under each sampled head |
+| `predict_posterior_proba` | `(n, K)` | Monte Carlo average of the class probabilities |
+| `sample_posterior_predictive` | `(n, D)` | Simulated outcomes in the original labels |
+
+For draw $d$, **all rows share one sampled head**, even across batches.
+Given that head, outcomes are sampled independently for each row.
+To simulate a total over several rows, pass them in one call and sum within
+each draw column. Sampling independently from the averaged probabilities
+would discard this shared source of uncertainty. `predict_proba()`, `score()`
+and `sample()` still use the original point estimate.
+
+**Prior and likelihood.** `laplace=True` uses independent zero-mean Gaussian
+priors with standard deviation `prior_scale=1.0` on all unconstrained head
+parameters, including biases, raw gaps and any raw shape parameter. The
+posterior uses the summed categorical log likelihood even if the encoder
+was trained with `rps` or `cumulative_bce`. Rows with zero weight are left
+out. The remaining weights are scaled to mean one and act as likelihood
+powers, so scaling all weights by the same factor leaves the posterior
+unchanged, and the data carry as much evidence as there are positive-weight
+rows. If your weights count identical rows, repeat those rows instead. The
+prior is separate from `weight_decay`.
+
+**Diagnostics and parameter draws.** `bayes.posterior_` stores the joint
+`mode` and `precision_cholesky`, the lower Cholesky factor of the Hessian
+of the negative log posterior at that mode. Inspect `gradient_norm` (the
+largest absolute gradient component), `n_iter` and `n_observations` (the
+positive-weight training rows).
+`bayes.posterior_.sample_parameters(n_draws=1000, seed=7)` returns a
+float64 PyTorch tensor with one row per draw. The flattened parameters
+follow `bayes.predictor_.model.head.named_parameters()` order.
+
+**Accuracy and cost.** The Gaussian approximation is local and can miss
+skewness or other modes. It excludes uncertainty in the encoder and in
+the choice of head. Because the encoder was fitted to the same rows and is
+treated as known, the intervals understate the total uncertainty; compare
+them with held-out outcomes before relying on them. `LaplaceConfig`
+defaults to `max_iter=250` for mode finding and `max_parameters=2048`
+because the dense Hessian requires quadratic storage in the number of head
+parameters. The fit raises an
+error if the gradient remains too large or the Hessian is not positive
+definite. A tie for the largest `s_concave` weight can make the likelihood
+nondifferentiable. See the [mathematical description](models.md#bayesian-heads).
+
+To add the approximation to an existing point fit, call
+`predictor.fit_laplace(X_train, y_train)` on the original training rows,
+including `sample_weight=` if used. This attaches the posterior to the
+predictor. The method uses the rows you pass, so exclude validation and
+test rows yourself. See also [the runnable example](../examples/train_bayesian.py).
 
 ## Linear models and statistical inference
 
@@ -660,7 +747,8 @@ probabilities = restored.predict_proba(X_test)
 Format 3 checkpoints preserve the network configuration, head, weights,
 parameter dtype, numeric scaling and class order, including learned gates,
 shortcut projections, batch normalization statistics, categorical vocabularies
-and embedding tables.
+and embedding tables. When a posterior is fitted, `save()` includes it,
+so the restored predictor can make posterior predictions without refitting.
 Supply the original feature columns in the same order when predicting. Save
 any external preprocessing separately. Checkpoints omit optimizer state.
 

@@ -99,8 +99,8 @@ class ProportionalOddsHead(nn.Module):
     def latent_score(self, features):
         return self.score(features).squeeze(-1)
 
-    def forward(self, features):
-        return ordered_log_probs(self.latent_score(features), self.raw_gaps)
+    def forward(self, features, *, validate=True):
+        return ordered_log_probs(self.latent_score(features), self.raw_gaps, validate=validate)
 
 
 class SoftmaxHead(nn.Module):
@@ -113,7 +113,7 @@ class SoftmaxHead(nn.Module):
         self.n_classes = n_classes
         self.logits = nn.Linear(in_features, n_classes)
 
-    def forward(self, features):
+    def forward(self, features, *, validate=True):
         return F.log_softmax(self.logits(features), dim=1)
 
 
@@ -171,8 +171,8 @@ class ContinuationHead(nn.Module):
         self.n_classes = n_classes
         self.logits = nn.Linear(in_features, n_classes - 1)
 
-    def forward(self, features):
-        return continuation_log_probs(self.logits(features))
+    def forward(self, features, *, validate=True):
+        return continuation_log_probs(self.logits(features), validate=validate)
 
 
 def transformation_log_probs(first, raw_gaps, validate=True):
@@ -238,9 +238,9 @@ class FlexibleCumulativeHead(nn.Module):
         # column 0 is the free first threshold; the rest are raw gaps.
         self.transform = nn.Linear(in_features, n_classes - 1)
 
-    def forward(self, features):
+    def forward(self, features, *, validate=True):
         out = self.transform(features)
-        return transformation_log_probs(out[:, 0], out[:, 1:])
+        return transformation_log_probs(out[:, 0], out[:, 1:], validate=validate)
 
 
 def _normalize_log_weights(w, head, validate):
@@ -309,10 +309,10 @@ class AdjacentCategoryHead(nn.Module):
     def latent_score(self, features):
         return self.score(features).squeeze(-1)
 
-    def forward(self, features):
+    def forward(self, features, *, validate=True):
         score = self.latent_score(features).to(torch.float64)
         beta = torch.cat([self.intercepts.new_zeros(1), self.intercepts]).to(torch.float64)
-        return adjacent_log_probs(beta[None, :] + score[:, None])
+        return adjacent_log_probs(beta[None, :] + score[:, None], validate=validate)
 
 
 def log_concave_log_probs(first_slope, raw_decrements, validate=True):
@@ -409,9 +409,9 @@ class LogConcaveHead(nn.Module):
         # column 0 is the first slope; the rest are raw decrements.
         self.transform = nn.Linear(in_features, n_classes - 1)
 
-    def forward(self, features):
+    def forward(self, features, *, validate=True):
         out = self.transform(features)
-        return log_concave_log_probs(out[:, 0], out[:, 1:])
+        return log_concave_log_probs(out[:, 0], out[:, 1:], validate=validate)
 
 
 class SConcaveHead(nn.Module):
@@ -439,6 +439,7 @@ class SConcaveHead(nn.Module):
 
     def __init__(self, in_features, n_classes):
         super().__init__()
+        self.n_classes = n_classes
         self.transform = nn.Linear(in_features, n_classes - 1)
         # s starts at -softplus(-2), about -0.13: close to log-concave.
         self.raw_shape = nn.Parameter(torch.tensor(-2.0))
@@ -451,9 +452,9 @@ class SConcaveHead(nn.Module):
     def _shape(self):
         return -F.softplus(self.raw_shape.to(torch.float64)) - self._SHAPE_OFFSET
 
-    def forward(self, features):
+    def forward(self, features, *, validate=True):
         out = self.transform(features)
-        return s_concave_log_probs(out[:, 0], out[:, 1:], self._shape())
+        return s_concave_log_probs(out[:, 0], out[:, 1:], self._shape(), validate=validate)
 
 
 HEADS: Mapping[str, type[nn.Module]] = MappingProxyType(

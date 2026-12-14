@@ -10,8 +10,9 @@ from numpy.typing import ArrayLike
 
 from .data import Label
 from .heads import HEADS
+from .laplace import LaplaceConfig, resolve_laplace
 from .predict import Predictor
-from .train import FitResult, fit
+from .train import DEFAULT_BATCH_SIZE, FitResult, fit
 
 
 @dataclass
@@ -52,6 +53,7 @@ def select_head(
     *,
     classes: Sequence[Label],
     heads: Sequence[str] | None = None,
+    laplace: bool | LaplaceConfig = False,
     **fit_options: Any,
 ) -> HeadSelection:
     """Fit several heads on the same rows and keep the one with the lowest validation NLL.
@@ -68,6 +70,9 @@ def select_head(
     heads : sequence of str, optional
         Candidate heads, by name. The default is every head in `HEADS`,
         including the unordered softmax control. Ties go to the earlier head.
+    laplace : bool or LaplaceConfig, default False
+        Fit a Laplace posterior only for the winner, using the training rows
+        and its frozen encoder. Validation NLL uses the point estimates.
     **fit_options
         Any other keyword argument of `fit` (`loss`, `hidden_dims`, `epochs`,
         `seed`, `sample_weight`, ...), applied to every candidate.
@@ -90,6 +95,7 @@ def select_head(
     if "head" in fit_options:
         raise TypeError("Pass candidate heads as heads=, not head=.")
 
+    config = resolve_laplace(laplace)
     results = {
         name: fit(X_train, y_train, X_valid, y_valid, classes=classes, head=name, **fit_options)
         for name in candidates
@@ -98,4 +104,12 @@ def select_head(
         name: result.history[result.best_epoch - 1]["valid_nll"] for name, result in results.items()
     }
     best = min(scores, key=scores.__getitem__)
+    if config is not None:
+        results[best].predictor.fit_laplace(
+            X_train,
+            y_train,
+            sample_weight=fit_options.get("sample_weight"),
+            config=config,
+            batch_size=fit_options.get("batch_size", DEFAULT_BATCH_SIZE),
+        )
     return HeadSelection(results[best], scores, results)

@@ -79,6 +79,7 @@ Package modules live in `src/flexible_ordinal/`.
 | `_encoder.py` | Custom module construction, output validation and checkpoint layout |
 | `categorical.py` | Predictor vocabularies and encoding of mixed numeric and categorical inputs |
 | `heads.py` | Seven probability parameterizations and normalization checks |
+| `laplace.py` | Conditional head MAP, observed Hessian and posterior parameter draws |
 | `losses.py` | NLL, cumulative BCE, and normalized RPS |
 | `data.py` | Numeric input and weight validation, explicit label-to-rank mapping |
 | `train.py` | Minibatch optimization, validation history, checkpoint selection |

@@ -27,9 +27,10 @@ from .data import Label, class_order, feature_matrix, feature_names, features, l
 from .datasets import stratified_split
 from .evaluate import score_predictions
 from .heads import HEADS
+from .laplace import HeadPosterior, LaplaceConfig
 from .predict import Predictor
 from .selection import select_head
-from .train import StopReason, fit
+from .train import DEFAULT_BATCH_SIZE, StopReason, fit
 
 
 class NotFittedError(ValueError, AttributeError):
@@ -67,6 +68,10 @@ class OrdinalClassifier:
         among those heads only.
     loss : {"nll", "cumulative_bce", "rps"}, default "nll"
         Training objective. Epochs and heads are always chosen by validation NLL.
+    laplace : bool or LaplaceConfig, default False
+        Fit a Laplace approximation to the selected head's posterior, conditional
+        on its frozen encoder. Uses the training rows and categorical likelihood
+        for every training objective. Existing point predictions stay unchanged.
     classes : sequence of str or int, optional
         All categories, from lowest to highest. Without it, integer labels are
         ordered numerically and an ordered pandas Categorical by its categories;
@@ -148,6 +153,8 @@ class OrdinalClassifier:
         epoch limit ended training; `fit` then issues a `ConvergenceWarning`.
     encoder_ : torch.nn.Module
         Selected feature network, including any trained custom module.
+    posterior_ : HeadPosterior or None
+        Approximate posterior of the selected head, or None if disabled.
     predictor_ : Predictor
         The fitted model, for `save`, `evaluate`, and `calibration`.
     history_ : list of dict
@@ -174,6 +181,7 @@ class OrdinalClassifier:
         *,
         head: str | Sequence[str] = "proportional_odds",
         loss: str = "nll",
+        laplace: bool | LaplaceConfig = False,
         classes: Sequence[Label] | None = None,
         encoder: Encoder | None = None,
         hidden_dims: Sequence[int] | int = (32, 32),
@@ -187,7 +195,7 @@ class OrdinalClassifier:
         head_options: Mapping[str, Any] | None = None,
         frequency_init: bool = True,
         epochs: int = 200,
-        batch_size: int = 128,
+        batch_size: int = DEFAULT_BATCH_SIZE,
         learning_rate: float = 1e-3,
         weight_decay: float = 1e-4,
         optimizer: str | Callable[..., torch.optim.Optimizer] = "adam",
@@ -202,6 +210,7 @@ class OrdinalClassifier:
         # Stored unchanged, as scikit-learn's clone requires; checked in fit.
         self.head = head
         self.loss = loss
+        self.laplace = laplace
         self.classes = classes
         self.encoder = encoder
         self.hidden_dims = hidden_dims
@@ -365,6 +374,7 @@ class OrdinalClassifier:
         options: dict[str, Any] = {
             "classes": classes,
             "loss": self.loss,
+            "laplace": self.laplace,
             "head_options": self.head_options,
             "frequency_init": self.frequency_init,
             "encoder": self.encoder,
@@ -439,6 +449,11 @@ class OrdinalClassifier:
         """The fitted feature module of the selected head."""
         return self.predictor_.model.feature_net
 
+    @property
+    def posterior_(self) -> HeadPosterior | None:
+        """Approximate head posterior conditional on the fitted encoder, if enabled."""
+        return self.predictor_.posterior
+
     # -- prediction ------------------------------------------------------------
 
     def predict(self, X: ArrayLike, rule: Literal["mode", "median"] = "mode") -> np.ndarray:
@@ -470,6 +485,58 @@ class OrdinalClassifier:
         """Outcome draws at the fitted parameters, shape (n_rows, n_draws)."""
         predictor, rows = self._validated(X)
         return predictor.sample(rows, n_draws, seed)
+
+    def sample_posterior_predictive(
+        self,
+        X: ArrayLike,
+        n_draws: int = 1000,
+        seed: int | None = None,
+        batch_size: int = 1024,
+    ) -> np.ndarray:
+        """Draw labels from the posterior predictive, shape (n_rows, n_draws).
+
+        Each column uses one sampled head shared across rows, with independent
+        outcome draws conditional on that head. Requires a fitted posterior.
+        """
+        predictor, rows = self._validated(X)
+        return predictor.sample_posterior_predictive(
+            rows, n_draws=n_draws, seed=seed, batch_size=batch_size
+        )
+
+    def sample_posterior_proba(
+        self,
+        X: ArrayLike,
+        n_draws: int = 1000,
+        seed: int | None = None,
+        batch_size: int = 1024,
+    ) -> np.ndarray:
+        """Draw class probabilities, shape (n_rows, n_draws, n_classes).
+
+        Each draw uses one head across all rows. The final axis follows
+        `classes_`. Requires a fitted posterior.
+        """
+        predictor, rows = self._validated(X)
+        return predictor.sample_posterior_proba(
+            rows, n_draws=n_draws, seed=seed, batch_size=batch_size
+        )
+
+    def predict_posterior_proba(
+        self,
+        X: ArrayLike,
+        n_draws: int = 1000,
+        seed: int | None = None,
+        batch_size: int = 1024,
+    ) -> np.ndarray:
+        """Average probabilities over sampled heads, shape (n_rows, n_classes).
+
+        A Monte Carlo estimate: pass `seed` for repeatable values and increase
+        `n_draws` for precision. Columns follow `classes_`. Requires a fitted
+        posterior.
+        """
+        predictor, rows = self._validated(X)
+        return predictor.predict_posterior_proba(
+            rows, n_draws=n_draws, seed=seed, batch_size=batch_size
+        )
 
     def score(self, X: ArrayLike, y: ArrayLike, sample_weight: ArrayLike | None = None) -> float:
         """Mean log-likelihood of the observed categories; higher is better.

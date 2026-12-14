@@ -120,11 +120,22 @@ First release on PyPI.
   trains its own copy, so the supplied module is unchanged, and frozen
   parameters stay frozen. The fitted estimator exposes the module as
   `encoder_`. `examples/train_custom.py` shows the workflow.
+- `laplace=True` (or a `LaplaceConfig`) in `fit`, `select_head`, and
+  `OrdinalClassifier`: after checkpoint selection, a full-covariance Laplace
+  approximation to the selected head's posterior, with the fitted encoder held
+  fixed and a Gaussian prior on the raw head parameters. Every head supports it.
+  `predict_posterior_proba`, `sample_posterior_proba`, and
+  `sample_posterior_predictive` give averaged probabilities, probability draws,
+  and outcome draws in which each draw shares one sampled head across all
+  rows. `Predictor.fit_laplace` adds the approximation to an existing fit, and
+  the estimator exposes it as `posterior_`. `examples/train_bayesian.py` shows
+  the workflow.
 - Checkpoint format 3 records the feature-network settings and the categorical
   vocabularies (`Predictor.categories`). For a custom encoder it stores the
   weights and the module's layout but not its code, and
   `load(path, encoder=...)` takes the same module or factory again and checks
-  its layout. `load` still reads formats 1 and 2.
+  its layout. A fitted head posterior is saved with the model. `load` still
+  reads formats 1 and 2.
 - `adjacent` head: adjacent-category logits with one shared score (proportional
   adjacent odds), the third classical ordinal family beside the cumulative and
   continuation-ratio models.

@@ -2,7 +2,8 @@
 
 Format 3 adds the configurable MLP, gates, embedding tables and raw vocabularies.
 For a custom encoder it stores the module layout and weights; the caller
-supplies the module's code when loading.
+supplies the module's code when loading. A fitted head posterior, if any,
+is stored beside the weights.
 Format 2 records the head name and options alongside the feature architecture.
 Format 1 files are migrated explicitly: v0.1.0 stored one `score_net` Sequential
 whose final Linear is now the proportional-odds head's score layer, so the keys
@@ -21,6 +22,7 @@ import torch
 from ._encoder import Encoder, module_layout
 from .categorical import CategoryEncoder
 from .data import class_order
+from .laplace import HeadPosterior
 from .model import OrdinalModel
 from .predict import Predictor
 
@@ -39,10 +41,10 @@ def save(predictor: Predictor, path: str | os.PathLike[str]) -> None:
     """Write a prediction checkpoint; optimizer state is intentionally not included.
 
     The file holds the architecture, head, weights, parameter dtype, feature
-    scaling, categorical vocabularies and outcome class order: tensors and plain
-    metadata only. For a custom encoder it records the module's layout but not
-    its code, so `load` needs the same module or factory again. Parent
-    directories are created as needed.
+    scaling, categorical vocabularies, outcome class order and any fitted head
+    posterior: tensors and plain metadata only. For a custom encoder it records
+    the module's layout but not its code, so `load` needs the same module or
+    factory again. Parent directories are created as needed.
 
     Raises
     ------
@@ -53,6 +55,8 @@ def save(predictor: Predictor, path: str | os.PathLike[str]) -> None:
     """
     model = predictor.model
     _check_rebuildable(model)
+    if predictor.posterior is not None:
+        predictor.posterior.check_head(model.head)
     state = model.state_dict()
     if any(not isinstance(value, torch.Tensor) for value in state.values()):
         raise ValueError(
@@ -65,6 +69,7 @@ def save(predictor: Predictor, path: str | os.PathLike[str]) -> None:
             "format_version": FORMAT_VERSION,
             # None for the built-in MLP, which load() rebuilds from the settings below.
             "custom_layout": model._custom_layout,
+            "posterior": asdict(predictor.posterior) if predictor.posterior is not None else None,
             "n_features": model.n_features,
             "n_classes": model.n_classes,
             "hidden_dims": list(model.hidden_dims),
@@ -159,7 +164,8 @@ def load(path: str | os.PathLike[str], *, encoder: Encoder | None = None) -> Pre
     """Restore a `Predictor` on CPU from a checkpoint written by `save`.
 
     Reads formats 1, 2 and 3 with ``torch.load(weights_only=True)``. The two
-    earlier formats always use the original SiLU architecture.
+    earlier formats always use the original SiLU architecture. A saved head
+    posterior is restored as `Predictor.posterior`.
 
     Parameters
     ----------
@@ -207,4 +213,6 @@ def load(path: str | os.PathLike[str], *, encoder: Encoder | None = None) -> Pre
         raise ValueError("The supplied encoder's architecture differs from the saved one.")
     model.load_state_dict(checkpoint["state_dict"])
     model.eval()
-    return Predictor(model, tuple(checkpoint["classes"]), categories)
+    state = checkpoint.get("posterior") if version == FORMAT_VERSION else None
+    posterior = HeadPosterior(**state) if state is not None else None
+    return Predictor(model, tuple(checkpoint["classes"]), categories, posterior)

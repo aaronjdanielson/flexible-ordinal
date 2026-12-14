@@ -98,10 +98,11 @@ def test_format_2_loads_as_the_original_silu_architecture(tmp_path):
     save(result.predictor, path)
     checkpoint = torch.load(path, weights_only=True)
     checkpoint["format_version"] = 2
-    del checkpoint["mlp"], checkpoint["categories"], checkpoint["custom_layout"]
+    for key in ("mlp", "categories", "custom_layout", "posterior"):
+        del checkpoint[key]
     torch.save(checkpoint, path)
     restored = load(path)
-    assert restored.categories is None
+    assert restored.categories is None and restored.posterior is None
     np.testing.assert_array_equal(restored.predict_proba(X), result.predictor.predict_proba(X))
 
 

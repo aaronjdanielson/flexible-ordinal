@@ -306,6 +306,76 @@ and gradients without probability clipping.
 uses cumulative BCE or RPS, so that fits with different losses remain comparable
 on the same probability score.
 
+## Bayesian heads
+
+With `laplace=True`, the ordinary fit first selects an encoder and a head.
+The package then freezes the entire feature transformation, including
+embeddings, gates and normalization statistics. Write $z_i$ for its output.
+The conditional model is
+
+$$
+\beta \sim \mathcal N(0,\tau^2 I), \qquad
+Y_i\mid \beta,z_i \sim \operatorname{Categorical}(p_\beta(z_i)).
+$$
+
+Here $\beta$ stacks **all unconstrained parameters of the head**. For
+proportional odds this includes the score weights, bias and raw gaps.
+Each sampled vector passes through the same softplus transformation as the
+point head, so the first cutpoint remains anchored and all gaps remain
+positive in exact arithmetic. The prior on raw gaps induces a non-Gaussian
+prior on cutpoints. The scale $\tau$ defaults to 1; a sensible value depends
+on the scale of the encoded features, so check how sensitive results are to it.
+
+The package starts from the selected point head and minimizes
+
+$$
+U(\beta)=-\sum_{i\in\mathrm{train}} w_i \log p_{\beta,y_i}(z_i)
++\frac{\|\beta\|_2^2}{2\tau^2}.
+$$
+
+The weights default to one. With supplied weights, rows of zero weight are
+left out and $w_i$ is the supplied value divided by the mean over the
+remaining training rows. This defines a power likelihood.
+The sum preserves the scale of evidence relative to the prior even when
+the point fit used a different loss. Neither the first-stage weight decay
+nor the validation rows contribute additional terms.
+
+Let $\hat\beta$ be the local posterior mode and
+$H=\nabla^2 U(\hat\beta)=LL^\top$ the observed posterior precision. The
+package computes the full Hessian by automatic differentiation in float64.
+Given independent standard normals $\epsilon_d$, the draws
+
+$$
+\beta_d=\hat\beta+L^{-\top}\epsilon_d
+\quad\text{follow}\quad \mathcal N(\hat\beta,H^{-1}).
+$$
+
+The fit checks stationarity and positive definiteness. Curvature can be
+unreliable for `s_concave` when two categories tie for the maximum in its
+weight transformation. In that case the fit raises an error. No diagonal
+approximation or extra regularization is silently substituted.
+
+To approximate the joint predictive distribution of a group, draw
+**one head for the whole group** in each simulation. Conditional on this
+head, draw a label independently for each row. For a count of top-category
+ratings, let $q_i(\beta)=p_{\beta,K}(z_i)$. Its posterior predictive variance
+splits into two parts,
+
+$$
+\operatorname{Var}(C \mid D)
+=\mathbb E_\beta\!\left[\sum_i q_i(\beta)(1-q_i(\beta))\right]
+ + \operatorname{Var}_\beta\!\left(\sum_i q_i(\beta)\right).
+$$
+
+The first term describes outcome noise. The second describes uncertainty
+in the shared head. The implementation preserves both when splitting inputs
+into batches. This approximation conditions on the encoder and model selection.
+It gives no uncertainty for those choices and cannot capture multiple modes.
+Because the encoder was fitted to the same training rows, the intervals
+understate the total uncertainty.
+A mixture of unimodal head predictions can itself have more than one mode.
+See the [sampling example](user-guide.md#bayesian-heads-and-posterior-prediction).
+
 ## Relation to published methods
 
 The method names describe related implementations, not complete reproductions of
@@ -357,6 +427,13 @@ the original papers.
 - **Non-proportional odds.** N3POM ([Okuno and Harada, 2023](https://arxiv.org/abs/2303.17823))
   learns threshold-varying coefficient functions, a related way of relaxing
   proportional odds to the cumulative head.
+- **Last-layer Laplace approximations.** The Laplace approximation for neural
+  networks goes back to [MacKay (1992)](https://doi.org/10.1162/neco.1992.4.3.448).
+  Applying it only to the last layer, with the rest of the network fixed, is
+  studied by [Kristiadi, Hein and Hennig (2020)](https://arxiv.org/abs/2002.10118)
+  and [Daxberger et al. (2021)](https://arxiv.org/abs/2106.14806).
+  `laplace=True` uses this last-layer form for the ordinal heads, with the
+  full Hessian in each head's raw parameters.
 
 The methods note also discusses proposed extensions (location–scale and
 ordered-probit heads) that are not implemented.
@@ -364,5 +441,5 @@ ordered-probit heads) that are not implemented.
 ## Custom heads and training loops
 
 `OrdinalModel` is a standard `torch.nn.Module` whose `forward(X)` returns category
-log probabilities. See [Custom training loops](user-guide.md#custom-training-loops)
+log probabilities. See [Custom training loops](user-guide.md#custom-training-loops-and-encoders)
 in the user guide.

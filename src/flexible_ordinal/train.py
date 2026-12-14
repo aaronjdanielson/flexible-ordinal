@@ -22,6 +22,7 @@ from ._encoder import Encoder
 from .categorical import prepare_inputs
 from .data import Label, class_order, labels, weights
 from .heads import ProportionalOddsHead
+from .laplace import LaplaceConfig, resolve_laplace
 from .losses import Loss, make_loss
 from .losses import nll as nll_loss
 from .losses import rps as rps_loss
@@ -29,6 +30,7 @@ from .model import OrdinalModel
 from .predict import Predictor
 
 StopReason = Literal["patience", "max_epochs"]
+DEFAULT_BATCH_SIZE = 128
 
 OPTIMIZERS: Mapping[str, type[torch.optim.Optimizer]] = MappingProxyType(
     {
@@ -100,6 +102,7 @@ def fit(
     classes: Sequence[Label],
     head: str = "proportional_odds",
     loss: str = "nll",
+    laplace: bool | LaplaceConfig = False,
     head_options: Mapping[str, Any] | None = None,
     frequency_init: bool = True,
     encoder: Encoder | None = None,
@@ -112,7 +115,7 @@ def fit(
     feature_gates: bool | Sequence[int | str] = False,
     categorical_features: Mapping[int | str, int] | None = None,
     epochs: int = 200,
-    batch_size: int = 128,
+    batch_size: int = DEFAULT_BATCH_SIZE,
     learning_rate: float = 1e-3,
     weight_decay: float = 1e-4,
     optimizer: str | Callable[..., torch.optim.Optimizer] = "adam",
@@ -133,7 +136,8 @@ def fit(
     optimizes cumulative_bce or rps, so that fits stay comparable.
 
     Validation rows select the epoch only; keep test rows outside this call.
-    This is point estimation: there is no posterior and no burn-in.
+    With ``laplace=True``, the encoder from the selected epoch stays fixed while
+    the training rows determine a Gaussian approximation to the head posterior.
 
     Parameters
     ----------
@@ -151,6 +155,11 @@ def fit(
         "adjacent", "log_concave", "s_concave", or "softmax"; see `HEADS`.
     loss : {"nll", "cumulative_bce", "rps"}
         Training objective; see `LOSSES`.
+    laplace : bool or LaplaceConfig, default False
+        Fit a Laplace approximation to the head posterior after checkpoint
+        selection. It uses the categorical likelihood for every training loss.
+        The point predictions and training history stay unchanged. Access the
+        approximation through ``result.predictor.posterior``.
     head_options : mapping, optional
         Keyword arguments for the head's constructor. No current head takes any.
     frequency_init : bool, default True
@@ -260,6 +269,7 @@ def fit(
         raise ValueError("verbose must be a nonnegative integer.")
     if not isinstance(frequency_init, bool):
         raise ValueError("frequency_init must be True or False.")
+    config = resolve_laplace(laplace)
     objective = make_loss(loss)
     classes = class_order(classes)
     X, V, categories, gates = prepare_inputs(X_train, X_valid, categorical_features, feature_gates)
@@ -426,8 +436,13 @@ def fit(
             flush=True,
         )
     model.load_state_dict(best_state)
+    predictor = Predictor(model, classes, categories)
+    if config is not None:
+        predictor.fit_laplace(
+            X_train, y_train, sample_weight=sample_weight, config=config, batch_size=batch_size
+        )
     return FitResult(
-        Predictor(model, classes, categories),
+        predictor,
         history,
         best_epoch,
         head,

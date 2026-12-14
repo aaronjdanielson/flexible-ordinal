@@ -11,6 +11,7 @@ from .estimator import OrdinalClassifier, ordinal_scorer
 from .evaluate import calibration, evaluate, score_predictions
 from .heads import HEADS
 from .io import load, save
+from .laplace import HeadPosterior, LaplaceConfig
 from .losses import LOSSES
 from .model import OrdinalModel
 from .predict import Predictor
@@ -24,7 +25,9 @@ __all__ = [
     "LOSSES",
     "OPTIMIZERS",
     "FitResult",
+    "HeadPosterior",
     "HeadSelection",
+    "LaplaceConfig",
     "OrdinalClassifier",
     "OrdinalModel",
     "Predictor",

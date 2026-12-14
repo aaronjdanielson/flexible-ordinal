@@ -10,8 +10,10 @@ import torch
 from numpy.typing import ArrayLike
 
 from .categorical import CategoryEncoder
-from .data import Label, class_order, features
+from .data import Label, class_order, features, labels, weights
 from .heads import assert_normalized
+from .laplace import HeadPosterior, LaplaceConfig, _PackedHead, fit_head
+from .mlp import checked_integer
 from .model import OrdinalModel
 
 
@@ -40,14 +42,19 @@ class Predictor:
         Category labels from lowest to highest.
     categories : CategoryEncoder or None
         Input column order for named gates and training vocabularies for embeddings.
+    posterior : HeadPosterior or None
+        Optional conditional Laplace approximation for the selected head.
     """
 
     model: OrdinalModel
     classes: tuple[Label, ...]
     categories: CategoryEncoder | None = None
+    posterior: HeadPosterior | None = None
 
     def __post_init__(self) -> None:
         self.classes = class_order(self.classes)
+        if self.posterior is not None:
+            self.posterior.check_head(self.model.head)
         if self.categories is not None and (
             self.categories.n_features != self.model.n_features
             or self.categories.embeddings != self.model.embeddings
@@ -56,16 +63,18 @@ class Predictor:
         if len(self.classes) != self.model.n_classes:
             raise ValueError("The class order must match the model's number of categories.")
 
-    @torch.inference_mode()
-    def predict_log_proba(self, X: ArrayLike, batch_size: int = 1024) -> np.ndarray:
-        """Category log probabilities, shape (rows, K); columns follow `classes`."""
-        if batch_size < 1:
-            raise ValueError("batch_size must be positive.")
-        X = (
+    def _inputs(self, X: ArrayLike, batch_size: int) -> torch.Tensor:
+        checked_integer(batch_size, "batch_size")
+        return (
             self.categories.transform(X)
             if self.categories is not None
             else features(X, self.model.n_features)
         )
+
+    @torch.inference_mode()
+    def predict_log_proba(self, X: ArrayLike, batch_size: int = 1024) -> np.ndarray:
+        """Category log probabilities, shape (rows, K); columns follow `classes`."""
+        X = self._inputs(X, batch_size)
         device = next(self.model.parameters()).device
         self.model.eval()
         # Move device but keep float64: the model casts after standardizing.
@@ -136,6 +145,7 @@ class Predictor:
 
         Draws come from the predicted conditional distribution at the fitted
         parameters, so they reflect outcome noise only, not parameter uncertainty.
+        `sample_posterior_predictive` also samples the head parameters.
         """
         if n_draws < 1:
             raise ValueError("n_draws must be positive.")
@@ -144,3 +154,104 @@ class Predictor:
         rng = np.random.default_rng(seed)
         ranks = np.stack([rng.choice(len(row), size=n_draws, p=row) for row in p])
         return np.asarray(self.classes)[ranks]
+
+    @torch.no_grad()
+    def _encode(self, inputs: torch.Tensor) -> torch.Tensor:
+        self.model.eval()
+        device = next(self.model.parameters()).device
+        return self.model.shared_features(inputs.to(device)).detach().cpu().double()
+
+    def fit_laplace(
+        self,
+        X: ArrayLike,
+        y: ArrayLike,
+        *,
+        sample_weight: ArrayLike | None = None,
+        config: LaplaceConfig | None = None,
+        batch_size: int = 1024,
+    ) -> HeadPosterior:
+        """Fit and attach a conditional Laplace approximation using only the supplied rows.
+
+        Pass the original training rows and their weights. The encoder, preprocessing,
+        point head and ordinary prediction methods are unchanged. Repeating this call
+        replaces the approximation, starting again from the point head.
+        """
+        if config is None:
+            config = LaplaceConfig()
+        if not isinstance(config, LaplaceConfig):
+            raise TypeError("config must be a LaplaceConfig.")
+        inputs = self._inputs(X, batch_size)
+        ranks = labels(y, self.classes, len(inputs))
+        w = None if sample_weight is None else weights(sample_weight, len(inputs))
+        z = torch.cat([self._encode(batch) for batch in inputs.split(batch_size)])
+        self.posterior = fit_head(self.model.head, z, ranks, w, config)
+        return self.posterior
+
+    def sample_posterior_predictive(
+        self, X: ArrayLike, n_draws: int = 1000, seed: int | None = None, batch_size: int = 1024
+    ) -> np.ndarray:
+        """Sample labels, shape (rows, draws), with one head per column shared across rows."""
+        return self._posterior_predictions(X, n_draws, seed, batch_size, "labels")
+
+    def sample_posterior_proba(
+        self, X: ArrayLike, n_draws: int = 1000, seed: int | None = None, batch_size: int = 1024
+    ) -> np.ndarray:
+        """Class probability vectors for each head draw, shape (rows, draws, classes)."""
+        return self._posterior_predictions(X, n_draws, seed, batch_size, "probabilities")
+
+    def predict_posterior_proba(
+        self, X: ArrayLike, n_draws: int = 1000, seed: int | None = None, batch_size: int = 1024
+    ) -> np.ndarray:
+        """Monte Carlo posterior predictive probabilities, shape (rows, classes).
+
+        The average of `sample_posterior_proba` over draws: it varies with `seed`
+        and its error shrinks as `n_draws` grows.
+        """
+        return self._posterior_predictions(X, n_draws, seed, batch_size, "mean")
+
+    @torch.inference_mode()
+    def _posterior_predictions(
+        self,
+        X: ArrayLike,
+        n_draws: int,
+        seed: int | None,
+        batch_size: int,
+        kind: Literal["labels", "probabilities", "mean"],
+    ) -> np.ndarray:
+        if self.posterior is None:
+            raise ValueError("No head posterior. Fit with laplace=True or call fit_laplace first.")
+        self.posterior.check_head(self.model.head)
+        inputs = self._inputs(X, batch_size)
+        # One draw denotes one model for the entire dataset, even across row batches.
+        parameters = self.posterior.sample_parameters(n_draws, seed)
+        packed = _PackedHead(self.model.head)
+        rng = np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1,)))
+        n, k = len(inputs), len(self.classes)
+        if kind == "labels":
+            result = np.empty((n, n_draws), dtype=np.int64)
+        elif kind == "mean":
+            result = np.zeros((n, k), dtype=np.float64)
+        else:
+            result = np.empty((n, n_draws, k), dtype=np.float64)
+        for start in range(0, n, batch_size):
+            rows = slice(start, start + batch_size)
+            z = self._encode(inputs[rows])
+            if kind == "labels":
+                uniforms = rng.random((len(z), n_draws))
+            # Keep temporary probability tensors bounded even for many classes.
+            block = max(1, min(128, 500_000 // (len(z) * k)))
+            for first in range(0, n_draws, block):
+                draws = slice(first, first + block)
+                prob = packed.probabilities(parameters[draws], z).numpy()
+                if kind == "mean":
+                    result[rows] += prob.sum(axis=1)
+                elif kind == "labels":
+                    cdf = np.cumsum(prob[:, :, :-1], axis=2)
+                    result[rows, draws] = (uniforms[:, draws, None] >= cdf).sum(axis=2)
+                else:
+                    result[rows, draws] = prob
+        if kind == "labels":
+            return np.asarray(self.classes)[result]
+        if kind == "mean":
+            return result / n_draws
+        return result

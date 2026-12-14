@@ -23,6 +23,8 @@ the two are chosen independently.
 - **Three training losses**: categorical NLL, cumulative binary cross-entropy
   (CORAL-style), and the ranked probability score. Every head supports every
   loss, and checkpoints are always selected by validation NLL.
+- **Bayesian heads.** An optional Laplace approximation gives posterior
+  predictive probabilities and outcome draws conditional on the learned encoder.
 - **Careful numerics**: category log probabilities are computed in log space
   without clipping, and normalization is checked rather than imposed.
 - **A scikit-learn-style estimator**: `OrdinalClassifier` with `fit`,
@@ -166,6 +168,24 @@ covers input requirements, every training argument, choosing a head, sample
 weights, optimizers, checkpoint selection, prediction, reading the
 coefficients of a linear model, and custom encoders.
 
+## Posterior predictive draws
+
+Set `laplace=True` to estimate uncertainty in the selected head while holding
+the learned encoder fixed. For example, how many of the next 20 ratings will
+be excellent?
+
+```python
+bayes = OrdinalClassifier(classes=classes, laplace=True).fit(X_train, y_train)
+ratings = bayes.sample_posterior_predictive(X_test[:20], n_draws=1000, seed=7)
+counts = (ratings == "excellent").sum(axis=0)
+print(np.quantile(counts, [0.05, 0.5, 0.95]))
+```
+
+Each column of `ratings` uses one head draw across all 20 rows. The ordinary
+`sample()` method keeps the point estimate fixed. See the
+[posterior prediction guide](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/user-guide.md#bayesian-heads-and-posterior-prediction)
+for probability draws, priors, and limits of the approximation.
+
 ## Heads and losses at a glance
 
 Choose the probability model with `head=` and the training objective with `loss=`.
@@ -255,6 +275,9 @@ Run these scripts from a source checkout after installing the package.
 - [`examples/train_custom.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_custom.py)
   fits a custom PyTorch encoder, samples outcomes, and reloads the checkpoint.
 
+- [`examples/train_bayesian.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_bayesian.py)
+  fits a Bayesian head and samples from its posterior predictive distribution.
+
 - [`examples/train_demo.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_demo.py)
   fits a model to simulated data, evaluates it, saves and reloads the
   checkpoint, and writes the history and metrics:
@@ -297,8 +320,9 @@ Run these scripts from a source checkout after installing the package.
   returned as NumPy arrays.
 - **Feature encoders.** The built-in MLP and custom modules receive dense 2D
   batches. For other input formats, use the [PyTorch heads and losses directly](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/user-guide.md#custom-training-loops-and-encoders).
-- **Point estimation.** `sample()` draws labels at the fitted parameters.
-  The package does not provide Bayesian posterior sampling or multiple-imputation inference.
+- **Uncertainty.** The optional [Laplace approximation](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/models.md#bayesian-heads)
+  covers head parameters only. It conditions on the selected architecture,
+  encoder and preprocessing. Multiple-imputation inference is outside its scope.
 
 ## Roadmap
 

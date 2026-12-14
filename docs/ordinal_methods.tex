@@ -29,7 +29,7 @@
 \DeclareMathOperator*{\argmax}{arg\,max}
 \title{Ordinal Regression\\[0.3em]\large Neural Heads, Boosted Baselines, and Controlled Comparisons}
 \author{Aaron Danielson}
-\date{Revised December 10, 2026}
+\date{Revised December 13, 2026}
 
 \begin{document}
 \maketitle
@@ -863,8 +863,8 @@ log probabilities, with one training loop.
  quantities; early stopping does not prove numerical or statistical convergence.
  \item \textbf{Proposed heads.} Identified location--scale and ordered-probit
  variants remain extensions; a binomial head is available as the
- restriction of the log-concave head to input-independent decrements. Bayesian inference and group
- dependence require additional modeling beyond a new output head.
+ restriction of the log-concave head to input-independent decrements. Group
+ dependence requires additional modeling beyond a new output head.
 \end{enumerate}
 
 Compute NLL directly from log probabilities. For cumulative BCE, obtain log-CDF
@@ -873,12 +873,59 @@ use log-sigmoid terms and cumulative sums for paths. For a varying-gap cumulativ
 head, \eqref{eq:stable} applies pointwise in $x$. Explicit clipping of negative
 probabilities is not a substitute for a valid parameterization.
 
-Posterior inference is distinct from these prediction architectures. A
-categorical draw at fitted parameters accounts for outcome randomness only.
-Priors and a posterior inference procedure are needed for Bayesian parameter
-uncertainty. Using any of these conditional models inside FCS does not establish
-a compatible joint model across all features. Likewise, early stopping is an
-optimization/model-selection choice, not MCMC burn-in.
+\subsection{Conditional Bayesian inference for a selected head}
+
+The optional \texttt{laplace=True} procedure retains the fitted encoder and
+selected head family. Let $z_i$ be the representation of row $i$ in evaluation
+mode, after standardization, embeddings, gates and feature extraction. The
+conditional model assigns independent $N(0,\tau^2)$ priors to the components
+of the raw head vector $\beta$, with $\tau=1$ by default. This includes
+biases, raw cutpoint gaps, and the raw deformation parameter where applicable.
+For example, proportional-odds cutpoints are reconstructed from the sampled
+raw gaps, preserving their ordering. The units of $z_i$ affect the induced
+prior on the score.
+
+Starting from the selected point estimate, minimize the negative log posterior
+up to an additive constant,
+\begin{equation}
+ U(\beta)=-\sum_{i\in\mathrm{train}} w_i \log p_{\beta,y_i}(z_i)
+             +\frac{\|\beta\|^2}{2\tau^2}.
+\end{equation}
+Unit weights give the ordinary likelihood. Rows of zero weight are left out,
+and the remaining weights are normalized to mean one and yield a power
+likelihood. The likelihood
+is categorical even if the encoder was trained with another loss. Validation
+rows influence selection but do not enter this sum.
+
+At a smooth local minimum $\hat\beta$, automatic differentiation gives the
+full observed Hessian $H=\nabla^2 U(\hat\beta)$. For $H=LL^\top$ positive
+definite, the Laplace approximation is $N(\hat\beta,H^{-1})$. For each
+simulation $d$, draw $\epsilon_d\sim N(0,I)$ and set
+\begin{equation}
+ \beta_d=\hat\beta+L^{-\top}\epsilon_d,\qquad
+ \widetilde Y_{id}\mid\beta_d,z_i\sim
+ \operatorname{Categorical}\bigl(p_{\beta_d}(z_i)\bigr).
+\end{equation}
+Conditional on $\beta_d$, outcomes are independent across rows. Sharing
+$\beta_d$ across all rows preserves their posterior predictive dependence.
+For the number $C$ of top-category outcomes and $q_i(\beta)=p_{\beta,K}(z_i)$,
+the law of total variance gives
+\begin{equation}
+ \operatorname{Var}(C\mid D)=
+ \E_\beta\left[\sum_i q_i(\beta)\{1-q_i(\beta)\}\right]
+ +\operatorname{Var}_\beta\left(\sum_i q_i(\beta)\right).
+\end{equation}
+The method \texttt{sample\_posterior\_predictive()} simulates both sources
+of variation. The original \texttt{sample()} keeps the head fixed at its
+point estimate. This is the last-layer form of the Laplace approximation
+\cite{mackay1992,kristiadi2020,daxberger2021}, applied to an ordinal head.
+It is local and conditional on the learned encoder and selected head, and it
+omits uncertainty in these choices. Because the encoder was fitted to the same
+rows, the resulting intervals understate the total uncertainty. The fit checks
+stationarity, rejects nonpositive curvature and flags near ties at the
+maximum of the $s$-concave transformation, where smoothness may fail.
+Conditional models used inside FCS do not by themselves establish a
+compatible joint model across features.
 
 \clearpage
 \begin{thebibliography}{99}
@@ -1007,5 +1054,23 @@ scikit-learn developers.
 \href{https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingClassifier.html}{Estimator documentation}.
 Accessed September 8, 2026. Head-review checks used scikit-learn 1.8.0;
 the neural heads themselves do not require scikit-learn.
+
+\bibitem{mackay1992}
+D. J. C. MacKay (1992).
+\emph{A practical Bayesian framework for backpropagation networks}.
+Neural Computation, 4(3), 448--472.
+\href{https://doi.org/10.1162/neco.1992.4.3.448}{doi:10.1162/neco.1992.4.3.448}.
+
+\bibitem{kristiadi2020}
+A. Kristiadi, M. Hein, and P. Hennig (2020).
+\emph{Being Bayesian, even just a bit, fixes overconfidence in ReLU networks}.
+Proceedings of ICML.
+\href{https://arxiv.org/abs/2002.10118}{arXiv:2002.10118}.
+
+\bibitem{daxberger2021}
+E. Daxberger, A. Kristiadi, A. Immer, R. Eschenhagen, M. Bauer, and P. Hennig (2021).
+\emph{Laplace Redux: effortless Bayesian deep learning}.
+Advances in Neural Information Processing Systems 34.
+\href{https://arxiv.org/abs/2106.14806}{arXiv:2106.14806}.
 \end{thebibliography}
 \end{document}
