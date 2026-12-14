@@ -22,6 +22,7 @@ flowchart LR
     F --> AD["adjacent"]
     F --> LC["log_concave"]
     F --> SC["s_concave"]
+    F --> IL["interlacing"]
     F --> SM["softmax"]
     PO --> P["Category log probabilities<br/>(n × K)"]
     CU --> P
@@ -29,6 +30,7 @@ flowchart LR
     AD --> P
     LC --> P
     SC --> P
+    IL --> P
     SM --> P
     P --> L1["loss: nll"]
     P --> L2["loss: cumulative_bce"]
@@ -84,6 +86,7 @@ Pass one of these names as `head=` to `fit()`.
 | `adjacent` | `AdjacentCategoryHead` | Adjacent-category logits with a shared nonlinear score and global intercepts | All adjacent-category log odds share the same covariate effect | — |
 | `log_concave` | `LogConcaveHead` | Category log probabilities concave in the rank, with input-dependent shape | Every conditional distribution is unimodal (log-concave) | — |
 | `s_concave` | `SConcaveHead` | The log-concave head with one learned global shape parameter | Every conditional distribution is unimodal (s-concave) | — |
+| `interlacing` | `InterlacingHead` | One gate per boundary in a binary search over the categories, averaged over random split orders | Category probabilities follow the averaged search, the same model in either category order | — |
 | `softmax` | `SoftmaxHead` | Multiclass logits normalized by softmax | No explicit ordering constraint | softmax |
 
 `flexible_ordinal.HEADS` maps each name to its class.
@@ -153,6 +156,49 @@ $$
 All terms are accumulated in log space, so every finite logit vector yields a
 normalized distribution without an ordering constraint. The boundaries have
 separate final weights, so a feature may act differently at every boundary.
+
+### Interlacing (sequential, without a direction)
+
+The interlacing head predicts one gate $q_j(x)=\sigma(\eta_j(x))$ for each
+boundary $j$, between categories $j$ and $j+1$. Read it as a search: start with
+all categories, pick one of the remaining boundaries uniformly at random, keep
+the categories above it with probability $q_j(x)$ and those below it otherwise,
+and repeat until one category remains. A boundary uses the same gate whenever it
+is picked. Averaging over the random order gives exactly
+
+$$
+p_k(x)=\prod_{j<k}\left(1-\frac{1-q_j}{k-j}\right)\prod_{j\geq k}\left(1-\frac{q_j}{j-k+1}\right)
+=\frac{\prod_{j=1}^{K-1}\lvert k-j-1+q_j\rvert}{(k-1)!\,(K-k)!}.
+$$
+
+This is Kerov's transition measure of the interlacing sequence
+$1<2-q_1<2<\cdots<K-q_{K-1}<K$, and the search is his interval shrinkage
+process ([Kerov, 2003](https://doi.org/10.1090/mmono/219)).
+[Romik (2004)](https://arxiv.org/abs/math/0303376) writes the product form.
+
+- **No direction.** The continuation head asks "above 1? above 2? ..." from one
+  end, so its forward and reverse versions are different models and can fit
+  quite differently. Reversing the categories here replaces $q_j$ by
+  $1-q_{K-j}$, which the final linear layer can represent, so both orders give
+  the same family of models. For $K=3$ the head is an equal mixture of the
+  forward and reverse continuation models with shared gates.
+- **Full range and an additive mean.** Every finite logit vector gives a valid
+  distribution, and every strictly positive distribution has exactly one gate
+  vector. The mean rank is $E[Y\mid x]=1+\sum_j q_j(x)$, and raising any gate
+  makes $Y$ stochastically larger. A gate is not the probability of an
+  observable event: for $K=3$, $P(Y>1)=q_1+q_2(1-q_1)/2$.
+- **Separable likelihood.** Each factor involves one gate, so $\log p_y$ is a
+  sum of one term per boundary. Every observation informs every boundary: for
+  a category $d\geq 1$ steps beyond the boundary's two neighbors, the gradient
+  with respect to that boundary's logit is at most $1/(4d)$ in absolute value.
+  With the encoder fixed and independent priors, the
+  [Laplace posterior](#bayesian-heads) is block-diagonal by boundary.
+- **Cautions.** Terms for categories far from a boundary are not concave in its
+  logit, unlike the logistic terms of the continuation head. All-zero logits
+  give a U-shaped distribution, $(35,20,18,20,35)/128$ for $K=5$, so weight
+  decay or a prior that shrinks the logits toward zero shrinks toward that
+  shape. With all gates equal to $q$, $Y-1$ is beta-binomial with $K-1$ trials
+  and parameters $q$ and $1-q$.
 
 ### Adjacent category
 
@@ -286,7 +332,7 @@ evaluation.
 
 ## Training objectives
 
-Pass one of these names as `loss=` to `fit()`. All seven heads support all three
+Pass one of these names as `loss=` to `fit()`. All eight heads support all three
 losses. `flexible_ordinal.LOSSES` maps each name to its function.
 
 | `loss=` | Per-observation objective |
@@ -427,6 +473,21 @@ the original papers.
 - **Non-proportional odds.** N3POM ([Okuno and Harada, 2023](https://arxiv.org/abs/2303.17823))
   learns threshold-varying coefficient functions, a related way of relaxing
   proportional odds to the cumulative head.
+- **Kerov's transition measure.** The interlacing head's probabilities, their
+  product form, the one-to-one map onto positive distributions, the mean, and
+  the random search all come from [Kerov (2003)](https://doi.org/10.1090/mmono/219)
+  and [Romik (2004)](https://arxiv.org/abs/math/0303376). The head uses the
+  gates as covariate-dependent parameters of a likelihood, a use we have not
+  found published.
+- **Random binary search and nested dichotomies.** The BOS distribution
+  ([Biernacki and Jacques, 2016](https://doi.org/10.1007/s11222-015-9585-2))
+  also generates ordinal data by a random binary search, but it splits at a
+  category, has two global parameters, and takes no covariates. Ensembles of
+  nested dichotomies ([Frank and Kramer, 2004](https://doi.org/10.1145/1015330.1015363);
+  ordinal version by [Hühn and Hüllermeier, 2008](https://doi.org/10.1504/IJDMMM.2008.022537))
+  average over randomly drawn class trees, but train a separate classifier for
+  every node and average by sampling. [Rotenberg, Faria and Caffo (2026)](https://arxiv.org/abs/2603.17278)
+  reuse one classifier per threshold within a single fixed tree.
 - **Last-layer Laplace approximations.** The Laplace approximation for neural
   networks goes back to [MacKay (1992)](https://doi.org/10.1162/neco.1992.4.3.448).
   Applying it only to the last layer, with the rest of the network fixed, is

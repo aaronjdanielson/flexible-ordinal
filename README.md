@@ -10,16 +10,17 @@
 Ordered outcomes such as ratings, severity grades, and quality scores carry
 information that a multiclass classifier ignores. `flexible-ordinal` fits neural
 models that use the category order, and makes it straightforward to measure
-whether the order helps. Seven probability heads share one feature network,
+whether the order helps. Eight probability heads share one feature network,
 training loop, prediction interface, and set of evaluation metrics. The head
 determines the probability model; the loss determines how that model is fitted;
 the two are chosen independently.
 
-- **Seven probability heads**: the three classical ordinal families (cumulative
+- **Eight probability heads**: the three classical ordinal families (cumulative
   proportional odds, CORN-style continuation, and adjacent-category), an
   ONTRAM-style flexible cumulative model, two heads whose distributions are
   unimodal by construction (log-concave, and s-concave with a learned tail
-  index), and an unrestricted softmax control.
+  index), an interlacing head that, unlike continuation, does not depend on
+  which end of the scale it starts from, and an unrestricted softmax control.
 - **Three training losses**: categorical NLL, cumulative binary cross-entropy
   (CORAL-style), and the ranked probability score. Every head supports every
   loss, and checkpoints are always selected by validation NLL.
@@ -198,6 +199,7 @@ Choose the probability model with `head=` and the training objective with `loss=
 | `adjacent` | Adjacent-category logits with a shared nonlinear score | All adjacent-category log odds share the same covariate effect | Adjacent-category logit model ([Agresti, 2010](https://doi.org/10.1002/9780470594001)) |
 | `log_concave` | Category log probabilities concave in the rank, with input-dependent shape | Every conditional distribution is unimodal | ORD-ACL ([Yamasaki, 2022](https://openreview.net/forum?id=1l0sClLiPc)), with softplus in place of exp; contains the binomial and Poisson heads of [Beckham and Pal (2017)](https://arxiv.org/abs/1705.05278) |
 | `s_concave` | The log-concave head with one learned shape parameter γ < 0: weights (1 + γw<sub>k</sub>)<sup>1/γ</sup> for a concave w | Every conditional distribution is unimodal; tails may be heavier than log-concave | Discrete s-concavity ([Han and Wellner, 2016](https://doi.org/10.1214/15-AOS1408)) as an ordinal likelihood; nests `log_concave` as γ → 0 |
+| `interlacing` | One gate per boundary in a binary search over the categories, averaged over random split orders | Category probabilities follow the averaged search; unlike `continuation`, the same model in either category order | Kerov's transition measure ([Kerov, 2003](https://doi.org/10.1090/mmono/219)) used as an ordinal likelihood |
 | `softmax` | Multiclass logits normalized by softmax | No explicit ordering constraint | Multiclass control |
 
 | `loss=` | Per-observation objective |

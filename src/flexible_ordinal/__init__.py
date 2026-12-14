@@ -1,8 +1,8 @@
 """Neural ordinal regression with interchangeable probability heads and losses.
 
-Seven heads (proportional odds, flexible cumulative, continuation ratio,
-adjacent category, log-concave, s-concave, and an unordered softmax control)
-share one feature network, training loop, prediction interface, and set of
+Eight heads (proportional odds, flexible cumulative, continuation ratio,
+adjacent category, log-concave, s-concave, interlacing, and an unordered
+softmax control) share one feature network, training loop, prediction interface, and set of
 proper scoring rules. `OrdinalClassifier` wraps them in a scikit-learn-style
 estimator; `fit` and `select_head` are the lower-level functions underneath.
 """

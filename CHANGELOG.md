@@ -149,7 +149,14 @@ First release on PyPI.
   (1 + s w)^(1/s) of a concave sequence, so every distribution is discrete
   s-concave and unimodal, with tails that can be heavier than log-concave. It
   tends to the log-concave head as s -> 0.
-- The new heads are in the `benchmarks/compare.py` configurations.
+- `interlacing` head: one gate per boundary in a binary search over the
+  categories, averaged in closed form over random split orders (Kerov's
+  transition measure). Unlike `continuation`, it is the same model in either
+  category order. The mean rank is 1 plus the sum of the gates, and the
+  log-likelihood separates by boundary. `docs/user-guide.md` now fits every
+  head on the same MLP blocks.
+- The new heads are in the `benchmarks/compare.py` configurations and the
+  `benchmarks/simulate.py` study, which adds an interlacing scenario.
 - `benchmarks/simulate.py`: a known-probability simulation over 11 conditional
   shapes, scoring each head by its expected KL divergence from the truth.
 - `FitResult.stop_reason` (`"patience"` or `"max_epochs"`) and

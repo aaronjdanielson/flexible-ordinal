@@ -51,6 +51,9 @@ CONFIGURATIONS = [
     ("log_concave", "nll"),
     # The log-concave head with one learned shape parameter: heavier-tailed unimodal.
     ("s_concave", "nll"),
+    # One gate per boundary, averaged over random split orders: a sequential
+    # model that does not depend on which end of the scale it starts from.
+    ("interlacing", "nll"),
     # Gradient-boosted competitors on the same splits and metrics. "ordinal" is
     # the Frank-Hall decomposition into K-1 binary classifiers, which is
     # order-dependent; "multiclass" is a plain classifier and is order-invariant.

@@ -175,6 +175,85 @@ class ContinuationHead(nn.Module):
         return continuation_log_probs(self.logits(features), validate=validate)
 
 
+def interlacing_log_probs(logits, validate=True):
+    """Return (rows, K) log probabilities from K-1 boundary gate logits.
+
+    Column j-1 holds the logit of the gate q_j for boundary j, between categories
+    j and j+1. Each category collects one factor per boundary,
+
+        p_k = prod_{j<k} (1 - (1 - q_j) / (k - j)) * prod_{j>=k} (1 - q_j / (j - k + 1))
+            = prod_j |k - j - 1 + q_j| / ((k - 1)! (K - k)!),
+
+    the residue at k of prod_j (t - z_j) / prod_i (t - i), where z_j = j + 1 - q_j
+    interlaces the ranks 1 < z_1 < 2 < ... < z_{K-1} < K. Kerov showed that these
+    weights are positive and sum to one for every interlacing sequence, so every
+    finite logit vector gives a valid distribution. Each factor involves a single
+    gate, so the log likelihood is a sum of one term per boundary.
+
+    The boundaries adjacent to category k contribute log q_{k-1} and log(1 - q_k),
+    computed as log-sigmoids. Every other factor is d + q_j or d + 1 - q_j with an
+    integer d >= 1, so no term underflows or cancels. Accumulation and returned
+    log probabilities use float64.
+    """
+    z = logits.to(torch.float64)
+    n_classes = z.shape[1] + 1
+    rank = torch.arange(n_classes, device=z.device)  # k - 1
+    offset = rank[:, None] - torch.arange(n_classes - 1, device=z.device)[None, :] - 1
+    above = offset >= 0  # category k lies above boundary j
+    # The gate toward category k: q_j above the boundary, 1 - q_j below it.
+    toward = torch.where(above, z[:, None, :], -z[:, None, :])
+    # Distance beyond the adjacent category; clamped where the near branch applies,
+    # so that the branch torch.where discards stays finite and so do its gradients.
+    beyond = torch.where(above, offset, -offset - 1).clamp(min=1).to(z.dtype)
+    near = (offset == 0) | (offset == -1)
+    terms = torch.where(near, F.logsigmoid(toward), torch.log(beyond + torch.sigmoid(toward)))
+    rank = rank.to(z.dtype)
+    log_norm = torch.lgamma(rank + 1) + torch.lgamma(n_classes - rank)  # (k-1)! (K-k)!
+    log_p = terms.sum(dim=2) - log_norm
+    if validate:
+        if not torch.isfinite(log_p).all():
+            raise FloatingPointError("Interlacing head produced nonfinite log probabilities.")
+        assert_normalized(log_p)
+    return log_p
+
+
+class InterlacingHead(nn.Module):
+    """A sequential head that does not depend on which end of the scale it starts from.
+
+    Each boundary j, between categories j and j+1, has a gate q_j(x), one of the
+    K-1 outputs. As a generative process: start with all categories, pick one of
+    the remaining boundaries uniformly at random, keep the categories above it
+    with probability q_j and those below it otherwise, and repeat until one
+    category is left. A boundary uses the same gate whenever it is picked.
+    Averaging over the random order gives `interlacing_log_probs` exactly. The
+    distribution is Kerov's transition measure of an interlacing sequence, and
+    the process is his interval shrinkage process (Kerov 2003, Asymptotic
+    Representation Theory of the Symmetric Group; product form in Romik 2004).
+
+    A continuation head starts at one end, so its forward and reverse versions
+    are different models. Here, reversing the category order and replacing q_j
+    by 1 - q_{K-j} reverses the distribution, and a final linear layer can make
+    that substitution, so either label order gives the same family of models.
+    Every strictly positive distribution has exactly one gate vector. For ranks
+    1, ..., K the mean is E[Y | x] = 1 + sum_j q_j(x), and raising any gate
+    makes Y stochastically larger. A gate is not the probability of an
+    observable event: for K = 3, P(Y > 1) = q_1 + q_2 (1 - q_1) / 2, and the
+    head is an equal mixture of forward and reverse continuation models that
+    share their gates. Zero logits give a U-shaped distribution,
+    (35, 20, 18, 20, 35) / 128 for K = 5.
+    """
+
+    name = "interlacing"
+
+    def __init__(self, in_features, n_classes):
+        super().__init__()
+        self.n_classes = n_classes
+        self.logits = nn.Linear(in_features, n_classes - 1)
+
+    def forward(self, features, *, validate=True):
+        return interlacing_log_probs(self.logits(features), validate=validate)
+
+
 def transformation_log_probs(first, raw_gaps, validate=True):
     """Return (rows, K) log probabilities from an ordered transformation h(k, x).
 
@@ -466,6 +545,7 @@ HEADS: Mapping[str, type[nn.Module]] = MappingProxyType(
         AdjacentCategoryHead.name: AdjacentCategoryHead,
         LogConcaveHead.name: LogConcaveHead,
         SConcaveHead.name: SConcaveHead,
+        InterlacingHead.name: InterlacingHead,
     }
 )
 """Head classes by name. Read-only: an explicit switch, not a plugin registry."""

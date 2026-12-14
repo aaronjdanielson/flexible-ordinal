@@ -43,7 +43,7 @@ cumulative losses, separate threshold networks, CORN, flexible transformation
 models, adjacent-category models, location-scale models, unimodal and
 log-concave outputs, and softmax models with ordinal scores, together with multiclass and cumulative-binary gradient-boosted baselines.
 We give numerical identities, identification constraints, and the exact mapping
-to the \texttt{flexible-ordinal} Python implementation. Seven neural heads and three common losses
+to the \texttt{flexible-ordinal} Python implementation. Eight neural heads and three common losses
 are implemented; remaining extensions are marked as proposals. We document
 prototype GBM behavior separately. This document makes no comparative empirical
 performance claims; findings from the resulting experiments are reported in the
@@ -314,6 +314,63 @@ With unrestricted logits, any strictly positive probability vector is
 representable by $r_k=q_k/q_{k-1}$. Smaller conditional subsets and the chosen
 direction affect estimation. This is a probability factorization, not evidence
 that the physical outcome arises through sequential decisions.
+
+\subsection{Interlacing: sequential decisions without a direction}
+\label{sec:interlacing}
+A continuation head visits the boundaries in a fixed order, so its forward and
+reverse factorizations are different models. The interlacing head removes that
+choice. For the boundary $j$ between categories $j$ and $j+1$, let
+$q_{ij}=\sig(u_{ij})$ with $u_{ij}=f_{\theta,j}(x_i)$. Consider a search that
+starts with all categories, picks one of the remaining boundaries uniformly at
+random, keeps the categories above it with probability $q_{ij}$ and those below
+it otherwise, and repeats until one category remains. A boundary uses the same
+gate whenever it is picked. Averaging over the random order gives
+\begin{equation}
+ p_{ik}=\prod_{j<k}\Bigl(1-\frac{1-q_{ij}}{k-j}\Bigr)
+        \prod_{j\ge k}\Bigl(1-\frac{q_{ij}}{j-k+1}\Bigr)
+       =\frac{\prod_{j=1}^{K-1}\lvert k-j-1+q_{ij}\rvert}{(k-1)!\,(K-k)!}.
+ \label{eq:interlacing}
+\end{equation}
+With $z_j=j+1-q_{ij}$, the sequence $1<z_1<2<\cdots<z_{K-1}<K$ interlaces the
+ranks, and $p_{ik}$ is the residue at $k$ of $\prod_j(t-z_j)/\prod_m(t-m)$:
+Kerov's transition measure of the interlacing sequence. Kerov proved that these
+weights are positive and sum to one, that their mean is $1+\sum_j q_{ij}$, and
+that every strictly positive distribution arises from exactly one interlacing
+sequence. The search is his interval shrinkage process \cite{kerov2003}, and
+\eqref{eq:interlacing} is the product form written by \cite{romik2004}. The
+mathematics is theirs; the head uses the gates as covariate-dependent
+parameters of a likelihood.
+
+Reversing the categories maps $q_{ij}$ to $1-q_{i,K-j}$, which a final linear
+layer represents by negating and reordering its outputs, so the head defines
+the same family of models in either order. For $K=3$ it is the equal mixture of
+the forward and reverse continuation factorizations with shared gates. Raising
+any gate lowers every cumulative probability. A gate is not the probability of
+an observable event: for $K=3$, $\Prb(Y>1\mid x)=q_1+q_2(1-q_1)/2$. Each factor
+of \eqref{eq:interlacing} involves a single gate, and
+\begin{equation}
+ \frac{\partial\log p_{ik}}{\partial u_{ij}}
+ =\frac{q_{ij}(1-q_{ij})}{k-j-1+q_{ij}}.
+ \label{eq:interlacing-score}
+\end{equation}
+At the two neighbors of boundary $j$ this is the logistic score, $1-q_{ij}$ for
+$k=j+1$ and $-q_{ij}$ for $k=j$. For a category $d\ge1$ steps beyond them its
+absolute value is at most $1/(4d)$. Every observation therefore informs every
+boundary, unlike \eqref{eq:corn-gradient}, and with a fixed encoder and
+independent priors on the boundary weights the posterior factorizes by
+boundary. Unlike the CORN terms, the distant terms are not concave in $u_{ij}$.
+Zero logits give the U-shaped distribution $(35,20,18,20,35)/128$ for $K=5$,
+which is where weight decay pulls, and equal gates $q$ give
+$Y-1\sim\mathrm{BetaBinomial}(K-1,q,1-q)$. The code computes the two neighboring
+factors as log-sigmoids and every other factor as $d+\sig(\pm u_{ij})$ with an
+integer $d\ge1$, in float64.
+
+Random binary search has generated ordinal data before: the BOS distribution
+splits at a uniformly chosen category, with two global parameters and no
+covariates \cite{biernacki2016}. Ensembles of nested dichotomies average over
+random class trees, but fit a separate classifier at every node and average by
+sampling \cite{frank2004,huhn2008}. Classifier pooling reuses one classifier per
+threshold within a single fixed tree \cite{rotenberg2026}.
 
 \subsection{Adjacent-category logits: the third classical family}
 \label{sec:adjacent}
@@ -704,6 +761,7 @@ PO model & Scalar score; global ordered cutpoints & Categorical NLL \\
 CORAL-style variant & Same PO head, hard-ordered cutpoints & Cumulative BCE \\
 Separate thresholds & Separate cumulative logits; possible crossings & Cumulative BCE \\
 CORN-style head & Conditional continuation factorization & Categorical NLL \\
+Interlacing head & One gate per boundary; random split order integrated out & Categorical NLL \\
 Flexible cumulative head & Input-dependent ordered transformation & Categorical NLL \\
 Adjacent-category head & Scalar score on adjacent log odds; free intercepts & Categorical NLL \\
 Log-concave head (ORD-ACL) & Unimodal, input-dependent log-concave shape & Categorical NLL \\
@@ -720,8 +778,9 @@ that produce valid category probabilities enter the common prediction API.}
 \label{tab:methods}
 \end{table}
 
-With unrestricted functions, a valid cumulative head, a continuation head, and
-softmax all describe the interior of the same categorical simplex. Finite
+With unrestricted functions, a valid cumulative head, a continuation head, the
+interlacing head, and softmax all describe the interior of the same categorical
+simplex. Finite
 networks can nevertheless differ in approximation, regularization, and
 optimization. PO, adjacent-category, log-concave, s-concave, and binomial heads impose
 stronger restrictions. Ordered
@@ -842,6 +901,13 @@ log probabilities, with one training loop.
  the conditional-subset loss and gradients, arbitrary positive probability
  reconstruction, binary reductions, PO nesting, extreme-value arithmetic,
  all three training objectives, and save/load prediction recovery.
+ \item \textbf{Implemented interlacing head.} The name \texttt{interlacing}
+ selects the head of Section~\ref{sec:interlacing}. Focused checks compare it
+ with the gated search averaged over every split order, reconstruct arbitrary
+ positive distributions, and verify reversal, the mean identity, the
+ continuation mixture for $K=3$, the beta-binomial case, separability by
+ boundary including a block-diagonal Laplace precision, extreme logits, and
+ save/load recovery. It was not part of the reported benchmark.
  \item \textbf{Implemented restricted heads.} The names \texttt{adjacent},
  \texttt{log\_concave}, and \texttt{s\_concave} select the heads of
  Sections~\ref{sec:adjacent}, \ref{sec:logconcave}, and \ref{sec:sconcave}.
@@ -1054,6 +1120,41 @@ scikit-learn developers.
 \href{https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingClassifier.html}{Estimator documentation}.
 Accessed September 8, 2026. Head-review checks used scikit-learn 1.8.0;
 the neural heads themselves do not require scikit-learn.
+
+\bibitem{kerov2003}
+S. V. Kerov (2003).
+\emph{Asymptotic Representation Theory of the Symmetric Group and its Applications in Analysis}.
+Translations of Mathematical Monographs 219, American Mathematical Society.
+\href{https://doi.org/10.1090/mmono/219}{doi:10.1090/mmono/219}.
+
+\bibitem{romik2004}
+D. Romik (2004).
+\emph{Explicit formulas for hook walks on continual Young diagrams}.
+Advances in Applied Mathematics, 32(4), 625--654.
+\href{https://arxiv.org/abs/math/0303376}{arXiv:math/0303376}.
+
+\bibitem{biernacki2016}
+C. Biernacki and J. Jacques (2016).
+\emph{Model-based clustering of multivariate ordinal data relying on a stochastic binary search algorithm}.
+Statistics and Computing, 26(5), 929--943.
+\href{https://doi.org/10.1007/s11222-015-9585-2}{doi:10.1007/s11222-015-9585-2}.
+
+\bibitem{frank2004}
+E. Frank and S. Kramer (2004).
+\emph{Ensembles of nested dichotomies for multi-class problems}.
+Proceedings of the 21st International Conference on Machine Learning.
+\href{https://doi.org/10.1145/1015330.1015363}{doi:10.1145/1015330.1015363}.
+
+\bibitem{huhn2008}
+J. C. H\"uhn and E. H\"ullermeier (2008).
+\emph{Is an ordinal class structure useful in classifier learning?}
+International Journal of Data Mining, Modelling and Management, 1(1), 45--67.
+\href{https://doi.org/10.1504/IJDMMM.2008.022537}{doi:10.1504/IJDMMM.2008.022537}.
+
+\bibitem{rotenberg2026}
+N. H. Rotenberg, A. V. Faria, and B. Caffo (2026).
+\emph{Classifier pooling for modern ordinal classification}.
+\href{https://arxiv.org/abs/2603.17278}{arXiv:2603.17278}.
 
 \bibitem{mackay1992}
 D. J. C. MacKay (1992).

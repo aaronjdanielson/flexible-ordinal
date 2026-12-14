@@ -8,7 +8,7 @@ interpretation, are in the results report
 [LaTeX source](ordinal_results.tex)). That comparison is historical: it covers
 four neural heads (proportional odds, cumulative, continuation, and softmax)
 and the gradient-boosting baselines, and predates the adjacent, log-concave,
-and s-concave heads.
+s-concave, and interlacing heads.
 
 ## Comparing heads on one dataset
 
@@ -70,11 +70,11 @@ python benchmarks/compare.py --datasets esl --seeds 0 1 2 --output results/esl
 | `--models` | all | Subset of configurations as `head/loss`, e.g. `proportional_odds/nll` |
 | `--output` | `artifacts/comparison` | Output directory; existing dataset directories are never overwritten |
 
-The runner fits nine neural configurations (proportional odds with each of the
-three losses; softmax, continuation, cumulative, adjacent, log-concave, and
-s-concave with NLL) and two gradient-boosting baselines. The adjacent,
-log-concave, and s-concave heads were added after the reported benchmark and are
-not in its tables. Every configuration on a given dataset and split
+The runner fits ten neural configurations (proportional odds with each of the
+three losses; softmax, continuation, cumulative, adjacent, log-concave,
+s-concave, and interlacing with NLL) and two gradient-boosting baselines. The
+adjacent, log-concave, s-concave, and interlacing heads were added after the
+reported benchmark and are not in its tables. Every configuration on a given dataset and split
 seed sees identical training, validation, and test rows. Epoch budgets are set
 per dataset, and a fit that ends on the epoch cap rather than by early stopping
 is flagged as budget-limited: comparing it against a converged fit measures the

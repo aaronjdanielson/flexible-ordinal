@@ -16,13 +16,13 @@ a single fit cannot attribute its excess.
 
 Scenarios span the shapes ordinal outcomes take in practice: the home ground of
 each implemented head (proportional odds, location-scale cumulative,
-continuation ratio, adjacent category, log-concave), shapes that fall wholly
+continuation ratio, adjacent category, log-concave, interlacing), shapes that fall wholly
 or partly outside the families of the restricted heads (a uniform floor, which
 is unimodal but not log-concave; middle-category inflation; polarized and
 interior bimodality; heavy open-ended tails that put mass on both end
 categories), and an unordered control. With freely varying per-row outputs,
-the cumulative and continuation heads, like softmax, can represent any
-strictly positive category vector, so these generators are stress tests for
+the cumulative, continuation and interlacing heads, like softmax, can
+represent any strictly positive category vector, so these generators are stress tests for
 the restricted heads (proportional odds, adjacent, log-concave, s-concave),
 not shapes that every ordinal head excludes.
 
@@ -49,6 +49,7 @@ HEADS = [
     "adjacent",
     "log_concave",
     "s_concave",
+    "interlacing",
     "softmax",
 ]
 
@@ -135,6 +136,21 @@ def log_concave(X):
     return np.exp(log_softmax(w, axis=1))
 
 
+def interlacing(X):
+    """One gate per boundary, averaged over random split orders.
+
+    p_k = prod_j |k - j - 1 + q_j| / ((k - 1)! (K - k)!), the interlacing head.
+    """
+    z1, z2, _ = signals(X)
+    c = np.array([0.6, 0.3, 0.0, 0.0, -0.3, -0.6])
+    b, e = np.linspace(1.2, 0.4, 6), np.linspace(-0.6, 0.9, 6)
+    q = expit(c + np.outer(z1, b) + np.outer(z2, e))
+    k = np.arange(N_CLASSES)
+    offset = k[:, None] - k[None, :-1] - 1  # (K, K-1)
+    log_norm = gammaln(k + 1) + gammaln(N_CLASSES - k)
+    return np.exp(np.log(np.abs(offset[None] + q[:, None, :])).sum(axis=2) - log_norm)
+
+
 def uniform_floor(X):
     """CUB-style: a binomial feeling component plus a uniform uncertainty floor."""
     z1, z2, _ = signals(X)
@@ -196,6 +212,7 @@ SCENARIOS = {
         continuation_ratio,
         adjacent_category,
         log_concave,
+        interlacing,
         uniform_floor,
         middle_inflated,
         polarized,

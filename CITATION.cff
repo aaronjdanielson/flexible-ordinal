@@ -11,11 +11,12 @@ license: MIT
 repository-code: "https://github.com/aaronjdanielson/flexible-ordinal"
 url: "https://github.com/aaronjdanielson/flexible-ordinal"
 abstract: >-
-  flexible-ordinal is a PyTorch package for neural ordinal regression. Seven
+  flexible-ordinal is a PyTorch package for neural ordinal regression. Eight
   probability heads (proportional odds, an ONTRAM-style flexible cumulative
   model, a CORN-style continuation model, an adjacent-category model,
   log-concave and s-concave heads whose distributions are unimodal by
-  construction, and a softmax control) share one feature network, training
+  construction, an interlacing head that averages a gated binary search over
+  random split orders, and a softmax control) share one feature network, training
   loop, prediction interface, and set of evaluation metrics, and can each be
   trained with categorical negative log-likelihood, cumulative binary
   cross-entropy, or the ranked probability score. The package also provides

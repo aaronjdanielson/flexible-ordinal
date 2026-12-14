@@ -152,7 +152,8 @@ def fit(
         never their numeric spacing.
     head : str, default "proportional_odds"
         Probability model: "proportional_odds", "cumulative", "continuation",
-        "adjacent", "log_concave", "s_concave", or "softmax"; see `HEADS`.
+        "adjacent", "log_concave", "s_concave", "interlacing", or "softmax";
+        see `HEADS`.
     loss : {"nll", "cumulative_bce", "rps"}
         Training objective; see `LOSSES`.
     laplace : bool or LaplaceConfig, default False

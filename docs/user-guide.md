@@ -430,8 +430,58 @@ thousands of epochs to converge at the default learning rate. Check
 ## Choosing a head
 
 The heads make different structural assumptions, described in
-[Models and training objectives](models.md#probability-heads). To let the data
-choose, fit several and keep the one with the lowest validation NLL:
+[Models and training objectives](models.md#probability-heads). Every head
+accepts the same feature network. This example fits each head on the standard
+MLP blocks: each hidden layer applies a linear map, layer normalization, the
+activation and dropout, with a residual shortcut around them. All eight fits
+use the same rows, seed and settings, and each is scored on the test rows.
+
+```python
+mlp = dict(
+    classes=classes,
+    hidden_dims=(64, 32),
+    normalization="layernorm",
+    activation="silu",
+    dropout=0.1,
+    residual=True,
+    epochs=500,
+    patience=50,
+    random_state=0,
+)
+heads = {
+    "proportional_odds": OrdinalClassifier(head="proportional_odds", **mlp),
+    "cumulative": OrdinalClassifier(head="cumulative", **mlp),
+    "continuation": OrdinalClassifier(head="continuation", **mlp),
+    "adjacent": OrdinalClassifier(head="adjacent", **mlp),
+    "log_concave": OrdinalClassifier(head="log_concave", **mlp),
+    "s_concave": OrdinalClassifier(head="s_concave", **mlp),
+    "interlacing": OrdinalClassifier(head="interlacing", **mlp),
+    "softmax": OrdinalClassifier(head="softmax", **mlp),
+}
+for name, estimator in heads.items():
+    estimator.fit(X_train, y_train, X_val=X_valid, y_val=y_valid)
+    print(f"{name:18} test log-likelihood {estimator.score(X_test, y_test):.4f}")
+```
+
+Some heads expose their structure. The proportional-odds head has ordered
+global cutpoints, the s-concave head a learned shape parameter, and the
+interlacing head one gate per boundary, whose sum plus one is the expected
+rank on the 1–4 scale:
+
+```python
+import torch
+
+with torch.no_grad():
+    print(heads["proportional_odds"].predictor_.model.cutpoints)  # the first is 0
+    print(heads["s_concave"].predictor_.model.head.shape)  # s < 0
+    net = heads["interlacing"].predictor_.model
+    gates = net.head.logits(net.shared_features(torch.as_tensor(X_test[:3]))).sigmoid()
+    print(1 + gates.sum(dim=1))
+print(heads["interlacing"].predictor_.predict_expected(X_test[:3], scores=[1, 2, 3, 4]))
+```
+
+To let the data choose, fit several and keep the one with the lowest
+validation NLL:
 
 ```python
 model = OrdinalClassifier(classes=classes, head="auto",  # every head
@@ -618,7 +668,7 @@ under that one fit.
 ## Bayesian heads and posterior prediction
 
 Use `laplace=True` with `OrdinalClassifier`, `fit()` or `select_head()` to
-include uncertainty in the head parameters. All seven heads support this
+include uncertainty in the head parameters. All eight heads support this
 option. The package first selects the epoch and head as usual. It then
 freezes preprocessing, embeddings, gates and the encoder in evaluation mode
 and fits the selected head's posterior on **training rows only**. Validation
