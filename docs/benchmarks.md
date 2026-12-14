@@ -8,7 +8,9 @@ interpretation, are in the results report
 [LaTeX source](ordinal_results.tex)). That comparison is historical: it covers
 four neural heads (proportional odds, cumulative, continuation, and softmax)
 and the gradient-boosting baselines, and predates the adjacent, log-concave,
-s-concave, and interlacing heads.
+s-concave, and interlacing heads. The
+[orientation run](#orientation-run-of-the-neural-heads) below covers all ten
+neural configurations on the current heads.
 
 ## Comparing heads on one dataset
 
@@ -74,8 +76,10 @@ The runner fits ten neural configurations (proportional odds with each of the
 three losses; softmax, continuation, cumulative, adjacent, log-concave,
 s-concave, and interlacing with NLL) and two gradient-boosting baselines. The
 adjacent, log-concave, s-concave, and interlacing heads were added after the
-reported benchmark and are not in its tables. Every configuration on a given dataset and split
-seed sees identical training, validation, and test rows. Epoch budgets are set
+reported benchmark and are not in its tables; the
+[orientation run](#orientation-run-of-the-neural-heads) includes them. Every
+configuration on a given dataset and split seed sees identical training,
+validation, and test rows. Epoch budgets are set
 per dataset, and a fit that ends on the epoch cap rather than by early stopping
 is flagged as budget-limited: comparing it against a converged fit measures the
 budget, not the model.
@@ -107,6 +111,114 @@ These are different comparisons: sensitivity to category order does not by itsel
 establish a predictive advantage. The runner excludes the identity and the
 reversal from its permutations, because reversal preserves adjacency. Reversal
 is nevertheless not an exact implementation-level symmetry of every ordinal head.
+
+## Orientation run of the neural heads
+
+This run fits all ten neural configurations, including the four heads added
+after the reported benchmark, on the seven bundled datasets. It uses one split
+and five initialization seeds. Differences between heads therefore include
+optimization noise on that split, but not the uncertainty from sampling new
+data. Treat it as an orientation table, not a ranking.
+
+The run used `benchmarks/compare.py` at source revision `6a897a2` (version
+0.3.0) with its fixed per-dataset budgets and two hidden layers of 32 units.
+The split seed was 0 and the initialization seeds were 0 to 4.
+
+- The five smaller datasets also ran two order-destroying permutations.
+  `wine_white` and `fireman` ran in the natural order only.
+- Every configuration on a dataset saw the same training, validation, and test
+  rows.
+- All 850 fits completed. The software was Python 3.13, PyTorch 2.15, and
+  NumPy 2.5, on one CPU thread under macOS on arm64.
+
+The two commands below repeat the run.
+
+```bash
+NEURAL="proportional_odds/nll proportional_odds/cumulative_bce proportional_odds/rps
+  softmax/nll continuation/nll cumulative/nll adjacent/nll log_concave/nll
+  s_concave/nll interlacing/nll"
+python benchmarks/compare.py --datasets esl era lev swd wine_red \
+  --seeds 0 1 2 3 4 --permutations 2 --models $NEURAL --output results/neural-small
+python benchmarks/compare.py --datasets wine_white fireman \
+  --seeds 0 1 2 3 4 --models $NEURAL --output results/neural-large
+```
+
+The table gives test NLL in nats per observation (lower is better) for the
+natural order, averaged over the five seeds. The number of categories follows
+each dataset name.
+
+- **Bold** marks the lowest value in a column. Ranks use the unrounded means.
+- † marks a cell where at least one fit reached the epoch cap. All of them are
+  on `fireman`: 5 of 5 fits for `adjacent`, 4 of 5 for proportional odds with
+  RPS, and 1 of 5 for proportional odds with cumulative BCE. These cells measure
+  the budget as well as the model.
+
+| Configuration | esl (9) | era (9) | lev (5) | swd (4) | wine_red (6) | wine_white (7) | fireman (16) | Mean rank |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `proportional_odds` / `nll` | 0.725 | 1.805 | 0.896 | 0.914 | 0.905 | 1.050 | 1.291 | 4.4 |
+| `proportional_odds` / `cumulative_bce` | **0.717** | 1.814 | 0.900 | 0.912 | 0.905 | 1.054 | **1.289†** | 4.7 |
+| `proportional_odds` / `rps` | 0.717 | 1.816 | 0.896 | 0.913 | 0.909 | 1.055 | 1.300† | 6.3 |
+| `softmax` / `nll` | 0.761 | 1.810 | 0.881 | 0.913 | 0.912 | 1.052 | 1.306 | 6.4 |
+| `continuation` / `nll` | 0.787 | 1.814 | 0.878 | 0.915 | 0.910 | 1.050 | 1.301 | 6.7 |
+| `cumulative` / `nll` | 0.759 | 1.811 | 0.859 | 0.911 | 0.901 | **1.043** | 1.299 | 3.4 |
+| `adjacent` / `nll` | 0.878 | 1.845 | 0.938 | 0.959 | 0.966 | 1.093 | 1.300† | 9.4 |
+| `log_concave` / `nll` | 0.765 | 1.831 | 0.862 | **0.901** | **0.897** | 1.052 | 1.292 | 4.4 |
+| `s_concave` / `nll` | 0.719 | 1.820 | **0.855** | 0.903 | 0.898 | 1.050 | 1.293 | 3.3 |
+| `interlacing` / `nll` | 0.732 | **1.804** | 0.882 | 0.917 | 0.925 | 1.048 | 1.302 | 5.9 |
+
+- **Spread across seeds.** The seed standard deviation of test NLL ranges from
+  0.0006 to 0.029 nats, with a median of 0.005. On this evidence, many
+  neighboring values in a column cannot be told apart.
+- **No head is best everywhere.**
+  - `s_concave` and `cumulative` have the best mean ranks.
+  - The unimodal shape-restricted heads, `log_concave` and `s_concave`, are best
+    on `lev`, `swd`, and `wine_red`.
+  - Proportional odds trained with cumulative BCE is best on `esl` and on
+    `fireman`, where one of its five fits reached the cap.
+- **Interlacing.**
+  - It is best on `era`, second on `wine_white`, and ninth on `swd`,
+    `wine_red`, and `fireman`.
+  - Paired by seed, it beats `continuation` in 18 of 35 fits and `softmax` in
+    19 of 35.
+  - Its largest gain over `continuation`, 0.054 nats on `esl`, comes on the
+    dataset where `continuation` does better with scrambled orders than with
+    the natural one (next table). There, continuation's fixed direction
+    hurts.
+- **Adjacent.**
+  - `adjacent` is last on six of the seven datasets.
+  - It also runs the most epochs: a median of 967, against 552 to 736 for the
+    other configurations.
+  - Proportional odds also has one shared score and does much better, so this
+    run cannot separate slower optimization from a worse model.
+
+The next table gives the permutation penalty: test NLL under the two
+order-destroying permutations minus test NLL in the natural order, averaged over
+seeds. A positive value means the head did better with the true order.
+
+| Configuration | esl | era | lev | swd | wine_red |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `proportional_odds` / `nll` | +0.696 | +0.219 | +0.321 | +0.229 | +0.234 |
+| `proportional_odds` / `cumulative_bce` | +0.705 | +0.212 | +0.321 | +0.233 | +0.251 |
+| `proportional_odds` / `rps` | +0.704 | +0.208 | +0.324 | +0.229 | +0.236 |
+| `softmax` / `nll` | -0.009 | -0.003 | +0.001 | +0.001 | +0.002 |
+| `continuation` / `nll` | -0.061 | -0.006 | +0.013 | +0.008 | +0.014 |
+| `cumulative` / `nll` | -0.018 | +0.002 | +0.035 | +0.012 | +0.022 |
+| `adjacent` / `nll` | +0.689 | +0.201 | +0.349 | +0.306 | +0.358 |
+| `log_concave` / `nll` | +0.573 | +0.323 | +0.352 | +0.296 | +0.420 |
+| `s_concave` / `nll` | +0.523 | +0.326 | +0.308 | +0.291 | +0.352 |
+| `interlacing` / `nll` | +0.074 | +0.010 | +0.018 | -0.009 | +0.001 |
+
+- **Heads that rely on the order.** Proportional odds, `adjacent`,
+  `log_concave`, and `s_concave` lose 0.2 to 0.7 nats when the order is
+  scrambled. Each restricts the shape of the distribution along the order.
+- **Heads that barely use it.** `softmax`, `continuation`, `cumulative`, and
+  `interlacing` lose at most 0.074 nats, and sometimes do better under a
+  scrambled order. Each can represent any distribution over the categories.
+  With a flexible network, the order then enters only through the
+  parameterization, and these heads behave close to unrestricted classifiers.
+- **Penalty is not benefit.** As noted above, sensitivity to the order is a
+  different comparison from predictive benefit. The ranks in the first table
+  are the measure of benefit.
 
 ## Gradient-boosting baselines
 

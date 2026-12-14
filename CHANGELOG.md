@@ -157,6 +157,8 @@ First release on PyPI.
   head on the same MLP blocks.
 - The new heads are in the `benchmarks/compare.py` configurations and the
   `benchmarks/simulate.py` study, which adds an interlacing scenario.
+  `docs/benchmarks.md` reports an orientation run of all ten neural
+  configurations on the seven datasets.
 - `benchmarks/simulate.py`: a known-probability simulation over 11 conditional
   shapes, scoring each head by its expected KL divergence from the truth.
 - `FitResult.stop_reason` (`"patience"` or `"max_epochs"`) and
