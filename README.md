@@ -6,6 +6,7 @@
 [![PyPI](https://img.shields.io/pypi/v/flexible-ordinal)](https://pypi.org/project/flexible-ordinal/)
 [![Python versions](https://img.shields.io/pypi/pyversions/flexible-ordinal)](https://pypi.org/project/flexible-ordinal/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/LICENSE)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25245744.svg)](https://doi.org/10.5281/zenodo.25245744)
 
 Ordered outcomes such as ratings, severity grades, and quality scores carry
 information that a multiclass classifier ignores. `flexible-ordinal` fits neural
@@ -354,6 +355,8 @@ scores the heads against known category probabilities.
 If you use this software, please cite it. GitHub's "Cite this repository" button
 provides formatted citations from
 [CITATION.cff](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/CITATION.cff).
+Each release is archived on Zenodo. The DOI [10.5281/zenodo.25245744](https://doi.org/10.5281/zenodo.25245744)
+resolves to the latest release, and the Zenodo page lists the DOI of each version.
 
 ```bibtex
 @software{danielson_flexible_ordinal,
@@ -361,6 +364,7 @@ provides formatted citations from
   title   = {flexible-ordinal: Neural ordinal regression with interchangeable probability heads and losses},
   year    = {2026},
   version = {0.3.0},
+  doi     = {10.5281/zenodo.25245744},
   url     = {https://github.com/aaronjdanielson/flexible-ordinal}
 }
 ```

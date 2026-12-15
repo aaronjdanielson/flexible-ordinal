@@ -7,6 +7,10 @@ change the API).
 
 ## [Unreleased]
 
+### Added
+
+- A Zenodo DOI in `CITATION.cff` and the README, with a DOI badge.
+
 ## [0.3.0] - 2026-12-15
 
 First release on PyPI.

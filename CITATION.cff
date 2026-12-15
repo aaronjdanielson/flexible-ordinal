@@ -4,6 +4,8 @@ type: software
 title: "flexible-ordinal: Neural ordinal regression with interchangeable probability heads and losses"
 version: 0.3.0
 date-released: "2026-12-15"
+# Zenodo concept DOI: it covers every version and resolves to the latest release.
+doi: 10.5281/zenodo.25245744
 authors:
   - family-names: Danielson
     given-names: Aaron
