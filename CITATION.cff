@@ -3,7 +3,7 @@ message: "If you use this software, please cite it using the metadata below."
 type: software
 title: "flexible-ordinal: Neural ordinal regression with interchangeable probability heads and losses"
 version: 0.3.0
-date-released: "2026-12-12"
+date-released: "2026-12-15"
 authors:
   - family-names: Danielson
     given-names: Aaron

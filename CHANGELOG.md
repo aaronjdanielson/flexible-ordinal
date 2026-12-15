@@ -7,7 +7,7 @@ change the API).
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-12
+## [0.3.0] - 2026-12-15
 
 First release on PyPI.
 
