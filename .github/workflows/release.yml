@@ -3,8 +3,9 @@ name: Release
 # Publishing a GitHub Release runs the full CI suite on the tagged commit, builds
 # the wheel and sdist once, publishes them to PyPI through trusted publishing
 # (with digital attestations), and attaches the same files and the compiled
-# methods and results reports to the release. The README links to the reports
-# through releases/latest/download/, so those links follow the newest release.
+# methods and results reports to the release. The README and docs link to the
+# compiled reports committed in docs/; the release attaches copies built from the
+# tagged sources.
 #
 # Run the workflow manually to build the same files as workflow artifacts without
 # releasing, and optionally to rehearse the upload on TestPyPI. The one-time PyPI

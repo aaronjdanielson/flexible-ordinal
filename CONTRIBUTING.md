@@ -112,10 +112,13 @@ compiled reports to the GitHub release.
 3. In `CHANGELOG.md`, rename **Unreleased** to `## [X.Y.Z] - YYYY-MM-DD`, start a
    new empty **Unreleased** section above it, and add a link reference for the
    new version. `tests/test_metadata.py` fails until steps 2 and 3 agree.
-4. Commit, push to `main`, and wait for CI to pass.
-5. Optionally, rehearse on TestPyPI: run the `Release` workflow manually with
+4. If a report's `.tex` source changed since its PDF was last built, rebuild the
+   PDF in `docs/` ([instructions](docs/README.md#technical-reports)). The README
+   and docs link to those committed files.
+5. Commit, push to `main`, and wait for CI to pass.
+6. Optionally, rehearse on TestPyPI: run the `Release` workflow manually with
    *Publish to TestPyPI* selected. TestPyPI accepts each version only once.
-6. Create a GitHub release from `main` with the tag `vX.Y.Z`, using the
+7. Create a GitHub release from `main` with the tag `vX.Y.Z`, using the
    changelog section as the release notes. The workflow refuses a tag that does
    not match `__version__`.
 

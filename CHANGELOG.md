@@ -173,6 +173,12 @@ First release on PyPI.
   publishing and attaches the distributions and compiled reports to each GitHub
   Release.
 - `CONTRIBUTING.md`, `CITATION.cff`, and topic pages under `docs/`.
+- Examples: `sklearn_pipeline.py` (pipeline, cross-validation, and grid search),
+  `compare_heads.py` (every head on a public benchmark, with a reliability
+  table), and `custom_loop.py` (a head on a convolutional network in a custom
+  PyTorch loop), with an index in `examples/README.md`. CI runs every example.
+- The compiled methods note and results report, as PDFs in `docs/`, which the
+  README and documentation link to.
 
 ### Changed
 

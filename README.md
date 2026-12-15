@@ -269,29 +269,35 @@ category-order controls, and the gradient-boosting baselines are covered in
 
 ## Examples
 
-Run these scripts from a source checkout after installing the package.
+The [examples folder](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/README.md) has runnable scripts, ordered
+from a first fit to a custom PyTorch training loop. Run them from a source
+checkout after installing the package.
 
-- [`examples/train_mixed.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_mixed.py)
-  combines numeric predictors with learned categorical embeddings and feature gates.
-
-- [`examples/train_custom.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_custom.py)
+- [`train_demo.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_demo.py)
+  fits a model with explicit validation rows, evaluates it, saves and reloads
+  the checkpoint, and writes the history and metrics.
+- [`sklearn_pipeline.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/sklearn_pipeline.py)
+  uses a scikit-learn pipeline with imputation and one-hot encoding,
+  cross-validates with `ordinal_scorer`, and grid-searches heads and network
+  widths.
+- [`compare_heads.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/compare_heads.py)
+  fits every head on a public benchmark and prints test scores, stop reasons,
+  the selected head, and a reliability table.
+- [`train_mixed.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_mixed.py)
+  combines numeric predictors with learned categorical embeddings and feature
+  gates.
+- [`train_custom.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_custom.py)
   fits a custom PyTorch encoder, samples outcomes, and reloads the checkpoint.
-
-- [`examples/train_bayesian.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_bayesian.py)
+- [`custom_loop.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/custom_loop.py)
+  trains a probability head on a convolutional network in your own PyTorch
+  loop.
+- [`train_bayesian.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_bayesian.py)
   fits a Bayesian head and samples from its posterior predictive distribution.
 
-- [`examples/train_demo.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/examples/train_demo.py)
-  fits a model to simulated data, evaluates it, saves and reloads the
-  checkpoint, and writes the history and metrics:
-
-  ```bash
-  python examples/train_demo.py --output artifacts/demo
-  ```
-
-- [`benchmarks/compare.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/benchmarks/compare.py)
-  runs the paired benchmark comparison from a source checkout, and
-  [`benchmarks/simulate.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/benchmarks/simulate.py)
-  scores the heads against known category probabilities.
+[`benchmarks/compare.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/benchmarks/compare.py)
+runs the paired benchmark comparison from a source checkout, and
+[`benchmarks/simulate.py`](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/benchmarks/simulate.py)
+scores the heads against known category probabilities.
 
 ## Documentation
 
@@ -305,13 +311,15 @@ Run these scripts from a source checkout after installing the package.
 - [Benchmarks and baselines](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/benchmarks.md)
 - Methods note: probability models, objectives, identification, numerical
   evaluation, and references
-  ([PDF](https://github.com/aaronjdanielson/flexible-ordinal/releases/latest/download/ordinal_methods.pdf),
+  ([PDF](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/ordinal_methods.pdf),
   [LaTeX](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/ordinal_methods.tex))
 - Results report: experimental protocol, benchmark measurements, and limits on
   their interpretation. Historical: it covers proportional odds, cumulative,
-  continuation, and softmax, and predates the adjacent, log-concave, and
-  s-concave heads
-  ([PDF](https://github.com/aaronjdanielson/flexible-ordinal/releases/latest/download/ordinal_results.pdf),
+  continuation, and softmax, and predates the adjacent, log-concave, s-concave,
+  and interlacing heads; the
+  [orientation run](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/benchmarks.md#orientation-run-of-the-neural-heads)
+  covers those
+  ([PDF](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/ordinal_results.pdf),
   [LaTeX](https://github.com/aaronjdanielson/flexible-ordinal/blob/main/docs/ordinal_results.tex))
 
 ## Status and scope

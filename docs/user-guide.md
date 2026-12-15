@@ -185,6 +185,10 @@ cross-validation fold's test rows stay separate. For strict separation, split
 first, fit the preprocessing on the training rows only, and pass the
 transformed validation rows to the estimator as `X_val` and `y_val`.
 
+For a standalone script with imputation, one-hot encoding, cross-validation and
+a grid search over heads, see
+[the scikit-learn example](../examples/sklearn_pipeline.py).
+
 ## Input requirements and preprocessing
 
 - Supply a nonempty, dense matrix as a NumPy array, a pandas DataFrame, or a
@@ -523,6 +527,9 @@ The validation rows both stop each fit and choose among the heads, so the
 winning validation NLL is slightly optimistic, and with few validation rows the
 choice itself is noisy. Score the selected model on test rows that took no part
 in either decision.
+[The head comparison example](../examples/compare_heads.py) does this on a
+public benchmark, and prints every head's test scores, stop reason, and a
+reliability table for the selected head.
 
 ## Sample weights
 
@@ -872,6 +879,8 @@ When you assemble the head and encoder yourself, you control the loop,
 early stopping, preprocessing and serialization. Use `score_predictions` and
 `calibration` to evaluate the resulting log probabilities and
 `torch.save(network.state_dict(), path)` to store the weights.
+[The custom loop example](../examples/custom_loop.py) applies this to a
+convolutional network on image batches, with minibatches and early stopping.
 
 `OrdinalModel` is the built-in network as a standard `torch.nn.Module`, for a
 custom training loop with the built-in architecture:

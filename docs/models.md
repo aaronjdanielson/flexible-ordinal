@@ -6,7 +6,7 @@ A fitted model is a shared feature network followed by one **probability head**.
 The head determines the probability model; the **loss** determines how that model
 is fitted. Any head can be combined with any loss. The exact parameterizations,
 identification constraints, and numerical identities are derived in the methods
-note ([PDF](https://github.com/aaronjdanielson/flexible-ordinal/releases/latest/download/ordinal_methods.pdf),
+note ([PDF](ordinal_methods.pdf),
 [LaTeX source](ordinal_methods.tex)).
 
 ```mermaid

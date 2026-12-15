@@ -87,6 +87,13 @@ jobs:
         run: python examples/train_custom.py
       - name: Run Bayesian head example
         run: python examples/train_bayesian.py
+      - name: Run scikit-learn pipeline example
+        run: python examples/sklearn_pipeline.py
+      # Offline: the default downloads a benchmark dataset.
+      - name: Run head comparison example
+        run: python examples/compare_heads.py --dataset simulated --epochs 400 --patience 30
+      - name: Run custom training loop example
+        run: python examples/custom_loop.py
 
   minimum-versions:
     name: Test (oldest supported dependencies)

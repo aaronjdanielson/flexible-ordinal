@@ -6,3 +6,5 @@ graft benchmarks
 graft examples
 graft docs
 global-exclude *.py[cod] __pycache__ .DS_Store
+# The compiled reports are linked from GitHub; the sdist ships their LaTeX sources.
+exclude docs/*.pdf
