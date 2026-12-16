@@ -231,6 +231,16 @@ weight-decayed. With boundary-specific weights in place of the shared score the
 model would be a reparameterized softmax, so the shared score is what makes it
 an ordinal model.
 
+**Initialization.** As with proportional odds, `fit` starts this head at the
+training category frequencies. Let $\hat n_k$ be the (weighted) training count
+of category $k$ and $r_k=\log(\hat n_{k+1}/\hat n_k)$. The score layer's
+weights start at zero and its bias at $r_1$, and the intercepts at
+$\beta_k=r_k-r_1$, so every adjacent log ratio equals $r_k$ and
+$p_k(x)=\hat n_k/\sum_j\hat n_j$ for every input. Training therefore begins
+at the maximum-likelihood fit of the model without predictors, rather than at
+equal probabilities. With `frequency_init=False`, the score layer keeps
+PyTorch's random initialization and the intercepts start at zero.
+
 ### Log-concave (unimodal)
 
 The log-concave head gives every input its own discrete log-concave distribution:

@@ -21,7 +21,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from ._encoder import Encoder
 from .categorical import prepare_inputs
 from .data import Label, class_order, labels, weights
-from .heads import ProportionalOddsHead
+from .heads import AdjacentCategoryHead, ProportionalOddsHead
 from .laplace import LaplaceConfig, resolve_laplace
 from .losses import Loss, make_loss
 from .losses import nll as nll_loss
@@ -164,11 +164,12 @@ def fit(
     head_options : mapping, optional
         Keyword arguments for the head's constructor. No current head takes any.
     frequency_init : bool, default True
-        Start the proportional-odds head at the training category frequencies:
-        zero score weights and cutpoints at the empirical cumulative logits
-        (weighted when `sample_weight` is given), so the initial model predicts
-        the marginal distribution for every row. False keeps PyTorch's random
-        score layer and evenly spaced cutpoints. Other heads ignore it.
+        Start the proportional-odds and adjacent-category heads at the training
+        category frequencies (weighted when `sample_weight` is given): zero score
+        weights, and cutpoints or intercepts set from the empirical category
+        shares, so the initial model predicts the marginal distribution for
+        every row. False keeps PyTorch's random score layer, with evenly spaced
+        cutpoints or zero intercepts. Other heads ignore it.
     encoder : torch.nn.Module or callable, optional
         Replace the MLP with a copy of this module or a fresh module built by
         calling encoder(input_width) after the optional embeddings and gates.
@@ -329,7 +330,7 @@ def fit(
             model.feature_scale[numeric] = torch.where(scale > 0, scale, torch.ones_like(scale))
     # After the model is built, so the rest of the network's random initialization
     # is the same with or without it.
-    if frequency_init and isinstance(model.head, ProportionalOddsHead):
+    if frequency_init and isinstance(model.head, (ProportionalOddsHead, AdjacentCategoryHead)):
         _start_at_frequencies(model.head, y, w, len(classes))
 
     # The shuffle order depends only on the seed and the row count, so weighted and
@@ -453,26 +454,39 @@ def fit(
 
 
 def _start_at_frequencies(
-    head: ProportionalOddsHead,
+    head: ProportionalOddsHead | AdjacentCategoryHead,
     ranks: torch.Tensor,
     row_weights: torch.Tensor | None,
     n_classes: int,
 ) -> None:
-    """Make a proportional-odds head predict the training category frequencies.
+    """Make a proportional-odds or adjacent-category head predict the training
+    category frequencies for every row.
 
-    With zero score weights every row has the score ``-b_1``, where ``b_k`` is
-    the empirical logit of P(Y <= k). Cutpoints ``alpha_k = b_k - b_1`` (the
-    first is anchored at zero) then give P(Y <= k | x) = sigmoid(b_k) for every
-    x. Every category has positive training weight, so each ``b_k`` is finite
-    and each gap positive.
+    Both heads start with zero score weights, so every row has the score set by
+    the bias. Every category has positive training weight, so every log below
+    is finite.
+
+    Proportional odds: with ``b_k`` the empirical logit of P(Y <= k), the score
+    ``-b_1`` and cutpoints ``alpha_k = b_k - b_1`` (the first is anchored at
+    zero) give P(Y <= k | x) = sigmoid(b_k), and each gap is positive.
+
+    Adjacent category: with ``r_k = log(n_{k+1} / n_k)`` the empirical log ratio
+    of adjacent category counts, the score ``r_1`` and intercepts
+    ``beta_k = r_k - r_1`` (``beta_1`` is anchored at zero) give
+    log[P(Y = k+1 | x) / P(Y = k | x)] = r_k.
     """
     counts = torch.bincount(ranks, weights=row_weights, minlength=n_classes).double()
-    below = counts.cumsum(0)[:-1]  # mass at or below each boundary
-    above = counts.flip(0).cumsum(0).flip(0)[1:]  # mass above it
-    # b_{k+1} - b_k, written so it stays positive however small a category's share.
-    gaps = torch.log1p(counts[1:-1] / below[:-1]) + torch.log1p(counts[1:-1] / above[1:])
     with torch.no_grad():
         head.score.weight.zero_()
+        if isinstance(head, AdjacentCategoryHead):
+            log_ratios = counts[1:].log() - counts[:-1].log()
+            head.score.bias.fill_(log_ratios[0].item())
+            head.intercepts.copy_(log_ratios[1:] - log_ratios[0])
+            return
+        below = counts.cumsum(0)[:-1]  # mass at or below each boundary
+        above = counts.flip(0).cumsum(0).flip(0)[1:]  # mass above it
+        # b_{k+1} - b_k, written so it stays positive however small a category's share.
+        gaps = torch.log1p(counts[1:-1] / below[:-1]) + torch.log1p(counts[1:-1] / above[1:])
         head.score.bias.fill_(-(below[0].log() - above[0].log()).item())
         head.raw_gaps.copy_(gaps + torch.log(-torch.expm1(-gaps)))  # softplus inverse
 

@@ -389,7 +389,7 @@ print(result.best_epoch, result.epochs_run, result.stop_reason)
 | `loss` | `"nll"` | Training objective; see [models](models.md#training-objectives) |
 | `laplace` | `False` | Set `True` or pass a `LaplaceConfig` to fit a [Bayesian head](#bayesian-heads-and-posterior-prediction) after selection |
 | `head_options` | `None` | Reserved for head-specific options. No current head accepts any, so a non-empty dict raises `ValueError` |
-| `frequency_init` | `True` | Start the `proportional_odds` head at the training category frequencies; see [models](models.md#proportional-odds). Other heads ignore it |
+| `frequency_init` | `True` | Start the `proportional_odds` and `adjacent` heads at the training category frequencies; see [models](models.md#proportional-odds). Other heads ignore it |
 | `encoder` | `None` | A [PyTorch module or factory](#using-a-custom-pytorch-encoder) to replace the MLP |
 | `hidden_dims` | `(32, 32)` | One width per hidden layer, a single width to repeat, or `()` to skip hidden layers |
 | `n_layers` | `None` | Number of hidden layers for a repeated width. With `n_layers` alone the width is 32. An integer `hidden_dims` alone gives one layer |

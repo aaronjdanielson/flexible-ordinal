@@ -1,4 +1,5 @@
-"""The proportional-odds head starts at the training category frequencies."""
+"""The proportional-odds and adjacent-category heads start at the training category
+frequencies."""
 
 import numpy as np
 import pytest
@@ -24,39 +25,47 @@ def _initial_fit(X, y, n_classes, **options):
     ).predictor
 
 
+HEADS_WITH_A_FREQUENCY_START = ("proportional_odds", "adjacent")
+
+
+@pytest.mark.parametrize("head", HEADS_WITH_A_FREQUENCY_START)
 @pytest.mark.parametrize("n_classes", [2, 3, 5])
-def test_initial_predictions_are_the_training_frequencies(n_classes):
+def test_initial_predictions_are_the_training_frequencies(head, n_classes):
     X, y = _data(n_classes)
-    proba = _initial_fit(X, y, n_classes).predict_proba(X)
+    proba = _initial_fit(X, y, n_classes, head=head).predict_proba(X)
     frequencies = np.bincount(y, minlength=n_classes) / len(y)
     np.testing.assert_allclose(proba, np.broadcast_to(frequencies, proba.shape), atol=1e-6)
 
 
-def test_weighted_fits_start_at_the_weighted_frequencies():
+@pytest.mark.parametrize("head", HEADS_WITH_A_FREQUENCY_START)
+def test_weighted_fits_start_at_the_weighted_frequencies(head):
     X, y = _data(4)
     w = np.random.default_rng(1).uniform(0.2, 3.0, size=len(y))
-    proba = _initial_fit(X, y, 4, sample_weight=w).predict_proba(X[:5])
+    proba = _initial_fit(X, y, 4, head=head, sample_weight=w).predict_proba(X[:5])
     frequencies = np.bincount(y, weights=w, minlength=4) / w.sum()
     np.testing.assert_allclose(proba, np.broadcast_to(frequencies, proba.shape), atol=1e-6)
 
 
-def test_frequency_init_can_be_turned_off():
+@pytest.mark.parametrize("head", HEADS_WITH_A_FREQUENCY_START)
+def test_frequency_init_can_be_turned_off(head):
     X, y = _data(4)
-    proba = _initial_fit(X, y, 4, frequency_init=False).predict_proba(X)
+    proba = _initial_fit(X, y, 4, head=head, frequency_init=False).predict_proba(X)
     assert np.ptp(proba[:, 0]) > 1e-3  # the random score layer varies across rows
 
 
 def test_other_heads_ignore_it():
     X, y = _data(4)
-    for head in ("softmax", "adjacent"):
+    for head in ("softmax", "continuation"):
         on = _initial_fit(X, y, 4, head=head).predict_proba(X)
         off = _initial_fit(X, y, 4, head=head, frequency_init=False).predict_proba(X)
         np.testing.assert_array_equal(on, off)
 
 
-def test_the_estimator_passes_it_through():
+@pytest.mark.parametrize("head", HEADS_WITH_A_FREQUENCY_START)
+def test_the_estimator_passes_it_through(head):
     X, y = _data(3)
-    model = OrdinalClassifier(epochs=1, learning_rate=1e-12).fit(X, y, X_val=X, y_val=y)
+    model = OrdinalClassifier(head=head, epochs=1, learning_rate=1e-12)
+    model.fit(X, y, X_val=X, y_val=y)
     frequencies = np.bincount(y) / len(y)
     np.testing.assert_allclose(model.predict_proba(X[:4]), np.tile(frequencies, (4, 1)), atol=1e-6)
     assert OrdinalClassifier(frequency_init=False).get_params()["frequency_init"] is False
@@ -72,6 +81,17 @@ def test_tiny_category_shares_give_finite_parameters():
     with torch.no_grad():
         p = model(torch.zeros(1, 2, dtype=torch.float64)).exp()[0]
     np.testing.assert_allclose(p, (weights / weights.sum()).numpy(), rtol=1e-4, atol=1e-15)
+
+
+def test_tiny_category_shares_give_finite_adjacent_parameters():
+    model = OrdinalModel(2, 4, hidden_dims=(), head="adjacent", dtype=torch.float64)
+    ranks = torch.tensor([0, 1, 2, 3])
+    weights = torch.tensor([1.0, 1e-12, 1.0, 1e-12], dtype=torch.float64)
+    _start_at_frequencies(model.head, ranks, weights, 4)
+    assert torch.isfinite(model.head.intercepts).all()
+    with torch.no_grad():
+        p = model(torch.zeros(1, 2, dtype=torch.float64)).exp()[0]
+    np.testing.assert_allclose(p, (weights / weights.sum()).numpy(), rtol=1e-9, atol=1e-15)
 
 
 def test_a_non_boolean_is_rejected():

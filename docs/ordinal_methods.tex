@@ -170,6 +170,7 @@ can still become inconsistent at extreme scales. Normalization checks detect
 this case rather than silently changing the resulting distribution.
 
 \subsection{Starting values}
+\label{sec:starting-values}
 Let $\hat F_k$ be the share of training rows, weighted when sample weights are
 given, in categories $1,\ldots,k$, and $b_k=\logit\hat F_k$. By default, the
 package starts the final linear layer of $f_\theta$ with zero weights and bias
@@ -404,7 +405,12 @@ keeps the bias of the score layer. The intercepts need no ordering constraint:
 any real values define a valid distribution, normalized by one log-sum-exp
 computed as a log-softmax (subtracting the maximum before adding the logarithm of
 the sum, so that tied large weights keep their shares). Like the PO cutpoint
-gaps, the intercepts are excluded from weight decay. With boundary-specific
+gaps, the intercepts are excluded from weight decay. The head also starts at the
+training category frequencies (Section~\ref{sec:starting-values}): with
+$r_k=\log(n_{k+1}/n_k)$ the log ratio of adjacent training category masses,
+the final layer of $f_\theta$ starts with zero weights and bias $r_1$, and
+$\beta_k=r_k-r_1$, so every input begins with the empirical distribution.
+With boundary-specific
 functions $f_{\theta,k}$ in place of the shared score, \eqref{eq:adjacent} is a
 linear reparameterization of the softmax \eqref{eq:softmax} and imposes nothing;
 the shared score is the ordinal restriction.

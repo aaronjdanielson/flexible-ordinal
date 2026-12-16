@@ -124,6 +124,13 @@ The run used `benchmarks/compare.py` at source revision `6a897a2` (version
 0.3.0) with its fixed per-dataset budgets and two hidden layers of 32 units.
 The split seed was 0 and the initialization seeds were 0 to 4.
 
+The `adjacent` rows come from a rerun after 0.3.0, once `adjacent` fits started
+at the training category frequencies (see the
+[changelog](../CHANGELOG.md)). The rerun used the same split, seeds, budgets,
+and software. The change leaves the other configurations' training unchanged,
+and a repeated `proportional_odds` / `rps` fit on `fireman` matched the
+original run.
+
 - The five smaller datasets also ran two order-destroying permutations.
   `wine_white` and `fireman` ran in the natural order only.
 - Every configuration on a dataset saw the same training, validation, and test
@@ -131,7 +138,7 @@ The split seed was 0 and the initialization seeds were 0 to 4.
 - All 850 fits completed. The software was Python 3.13, PyTorch 2.15, and
   NumPy 2.5, on one CPU thread under macOS on arm64.
 
-The two commands below repeat the run.
+The two commands below repeat the run with the current code.
 
 ```bash
 NEURAL="proportional_odds/nll proportional_odds/cumulative_bce proportional_odds/rps
@@ -157,18 +164,18 @@ each dataset name.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `proportional_odds` / `nll` | 0.725 | 1.805 | 0.896 | 0.914 | 0.905 | 1.050 | 1.291 | 4.4 |
 | `proportional_odds` / `cumulative_bce` | **0.717** | 1.814 | 0.900 | 0.912 | 0.905 | 1.054 | **1.289†** | 4.7 |
-| `proportional_odds` / `rps` | 0.717 | 1.816 | 0.896 | 0.913 | 0.909 | 1.055 | 1.300† | 6.3 |
+| `proportional_odds` / `rps` | 0.717 | 1.816 | 0.896 | 0.913 | 0.909 | 1.055 | 1.300† | 6.1 |
 | `softmax` / `nll` | 0.761 | 1.810 | 0.881 | 0.913 | 0.912 | 1.052 | 1.306 | 6.4 |
 | `continuation` / `nll` | 0.787 | 1.814 | 0.878 | 0.915 | 0.910 | 1.050 | 1.301 | 6.7 |
 | `cumulative` / `nll` | 0.759 | 1.811 | 0.859 | 0.911 | 0.901 | **1.043** | 1.299 | 3.4 |
-| `adjacent` / `nll` | 0.878 | 1.845 | 0.938 | 0.959 | 0.966 | 1.093 | 1.300† | 9.4 |
-| `log_concave` / `nll` | 0.765 | 1.831 | 0.862 | **0.901** | **0.897** | 1.052 | 1.292 | 4.4 |
+| `adjacent` / `nll` | 0.810 | 1.821 | 0.927 | 0.926 | 0.921 | 1.069 | 1.300† | 9.3 |
+| `log_concave` / `nll` | 0.765 | 1.831 | 0.862 | **0.901** | **0.897** | 1.052 | 1.292 | 4.6 |
 | `s_concave` / `nll` | 0.719 | 1.820 | **0.855** | 0.903 | 0.898 | 1.050 | 1.293 | 3.3 |
-| `interlacing` / `nll` | 0.732 | **1.804** | 0.882 | 0.917 | 0.925 | 1.048 | 1.302 | 5.9 |
+| `interlacing` / `nll` | 0.732 | **1.804** | 0.882 | 0.917 | 0.925 | 1.048 | 1.302 | 6.0 |
 
 - **Spread across seeds.** The seed standard deviation of test NLL ranges from
-  0.0006 to 0.029 nats, with a median of 0.005. On this evidence, many
-  neighboring values in a column cannot be told apart.
+  0.0006 to 0.029 nats. On this evidence, many neighboring values in a column
+  cannot be told apart.
 - **No head is best everywhere.**
   - `s_concave` and `cumulative` have the best mean ranks.
   - The unimodal shape-restricted heads, `log_concave` and `s_concave`, are best
@@ -176,8 +183,8 @@ each dataset name.
   - Proportional odds trained with cumulative BCE is best on `esl` and on
     `fireman`, where one of its five fits reached the cap.
 - **Interlacing.**
-  - It is best on `era`, second on `wine_white`, and ninth on `swd`,
-    `wine_red`, and `fireman`.
+  - It is best on `era`, second on `wine_white`, ninth on `swd` and
+    `fireman`, and last on `wine_red`.
   - Paired by seed, it beats `continuation` in 18 of 35 fits and `softmax` in
     19 of 35.
   - Its largest gain over `continuation`, 0.054 nats on `esl`, comes on the
@@ -185,11 +192,15 @@ each dataset name.
     the natural one (next table). There, continuation's fixed direction
     hurts.
 - **Adjacent.**
-  - `adjacent` is last on six of the seven datasets.
-  - It also runs the most epochs: a median of 967, against 552 to 736 for the
-    other configurations.
-  - Proportional odds also has one shared score and does much better, so this
-    run cannot separate slower optimization from a worse model.
+  - Starting at the training frequencies lowered its test NLL on six of the
+    seven datasets, by about 0.01 to 0.07 nats. On `fireman`, where every fit
+    still reaches the epoch cap, it rose by 0.0005.
+  - It is still last on four datasets and ninth on `era` and `wine_red`.
+  - Its median run fell from 967 epochs to 617, within the 552 to 736 of the
+    other configurations, but on `esl` it still runs about 4,000.
+  - Proportional odds also has one shared score and is better on all seven
+    datasets, so this run cannot separate slower optimization from a worse
+    model.
 
 The next table gives the permutation penalty: test NLL under the two
 order-destroying permutations minus test NLL in the natural order, averaged over
@@ -203,7 +214,7 @@ seeds. A positive value means the head did better with the true order.
 | `softmax` / `nll` | -0.009 | -0.003 | +0.001 | +0.001 | +0.002 |
 | `continuation` / `nll` | -0.061 | -0.006 | +0.013 | +0.008 | +0.014 |
 | `cumulative` / `nll` | -0.018 | +0.002 | +0.035 | +0.012 | +0.022 |
-| `adjacent` / `nll` | +0.689 | +0.201 | +0.349 | +0.306 | +0.358 |
+| `adjacent` / `nll` | +0.663 | +0.197 | +0.303 | +0.230 | +0.223 |
 | `log_concave` / `nll` | +0.573 | +0.323 | +0.352 | +0.296 | +0.420 |
 | `s_concave` / `nll` | +0.523 | +0.326 | +0.308 | +0.291 | +0.352 |
 | `interlacing` / `nll` | +0.074 | +0.010 | +0.018 | -0.009 | +0.001 |

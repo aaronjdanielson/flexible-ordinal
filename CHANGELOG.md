@@ -11,6 +11,18 @@ change the API).
 
 - A Zenodo DOI in `CITATION.cff` and the README, with a DOI badge.
 
+### Changed
+
+- `adjacent` fits start at the training category frequencies, as
+  `proportional_odds` fits already did: the score layer's weights start at zero,
+  its bias at the log ratio of the first two category counts, and the
+  intercepts at the remaining adjacent log ratios, so training begins from the
+  marginal distribution rather than equal probabilities. Fitted adjacent models
+  therefore differ from those of 0.3.0 with the same seed.
+  `frequency_init=False` restores the previous start. In the benchmark guide's
+  orientation run, whose `adjacent` rows are rerun with the new start, its test
+  NLL falls on six of the seven datasets.
+
 ## [0.3.0] - 2026-12-15
 
 First release on PyPI.

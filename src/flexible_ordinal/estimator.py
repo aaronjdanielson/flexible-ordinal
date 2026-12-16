@@ -101,9 +101,10 @@ class OrdinalClassifier:
     head_options : mapping, optional
         Keyword arguments for the head's constructor.
     frequency_init : bool, default True
-        Start the proportional-odds head at the training category frequencies,
-        so the initial model predicts the marginal distribution for every row.
-        False keeps PyTorch's random score layer. Other heads ignore it.
+        Start the proportional-odds and adjacent-category heads at the training
+        category frequencies, so the initial model predicts the marginal
+        distribution for every row. False keeps PyTorch's random score layer.
+        Other heads ignore it.
     epochs : int, default 200
         Maximum number of passes over the training rows.
     batch_size : int, default 128
