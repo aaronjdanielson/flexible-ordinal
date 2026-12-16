@@ -7,6 +7,8 @@ change the API).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-15
+
 ### Added
 
 - A Zenodo DOI in `CITATION.cff` and the README, with a DOI badge.
@@ -261,5 +263,6 @@ First release on PyPI.
   CPU training with validation early stopping, prediction, evaluation, and
   checkpoints.
 
-[Unreleased]: https://github.com/aaronjdanielson/flexible-ordinal/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/aaronjdanielson/flexible-ordinal/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/aaronjdanielson/flexible-ordinal/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/aaronjdanielson/flexible-ordinal/releases/tag/v0.3.0

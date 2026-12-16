@@ -363,7 +363,7 @@ resolves to the latest release, and the Zenodo page lists the DOI of each versio
   author  = {Danielson, Aaron},
   title   = {flexible-ordinal: Neural ordinal regression with interchangeable probability heads and losses},
   year    = {2026},
-  version = {0.3.0},
+  version = {0.3.1},
   doi     = {10.5281/zenodo.25245744},
   url     = {https://github.com/aaronjdanielson/flexible-ordinal}
 }

@@ -124,8 +124,8 @@ The run used `benchmarks/compare.py` at source revision `6a897a2` (version
 0.3.0) with its fixed per-dataset budgets and two hidden layers of 32 units.
 The split seed was 0 and the initialization seeds were 0 to 4.
 
-The `adjacent` rows come from a rerun after 0.3.0, once `adjacent` fits started
-at the training category frequencies (see the
+The `adjacent` rows come from a rerun for version 0.3.1, once `adjacent` fits
+started at the training category frequencies (see the
 [changelog](../CHANGELOG.md)). The rerun used the same split, seeds, budgets,
 and software. The change leaves the other configurations' training unchanged,
 and a repeated `proportional_odds` / `rps` fit on `fireman` matched the

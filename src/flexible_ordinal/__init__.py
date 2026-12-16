@@ -18,7 +18,7 @@ from .predict import Predictor
 from .selection import HeadSelection, select_head
 from .train import OPTIMIZERS, FitResult, fit
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 __all__ = [
     "HEADS",

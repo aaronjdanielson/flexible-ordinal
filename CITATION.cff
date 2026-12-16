@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it using the metadata below."
 type: software
 title: "flexible-ordinal: Neural ordinal regression with interchangeable probability heads and losses"
-version: 0.3.0
+version: 0.3.1
 date-released: "2026-12-15"
 # Zenodo concept DOI: it covers every version and resolves to the latest release.
 doi: 10.5281/zenodo.25245744
